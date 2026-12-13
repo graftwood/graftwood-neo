@@ -9,8 +9,9 @@ An open-source, agent-scale, Git-compatible version control backend in Rust—mo
 - **Scion-Inspired Additions:** Async recursive derived data workers, failure-isolated singleflight caches, scoped ref visibility, and planned zero-checkout agent APIs.
 - **Deterministic Simulation:** Core state transitions verified with seeded concurrency/fault simulation (`gw-sim`).
 
-## Architecture
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design specification, data model, and phased roadmap.
+## Documentation
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System design, data model, consistency invariants, and crate layout.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Detailed task breakdown and exit gates for Phases 1–4.
 
 ## Quick Start
 

@@ -155,7 +155,15 @@ pub struct Cover {
 
 ---
 
-## 7. Phased Roadmap
+## 7. Observability & Performance Benchmarking
+
+Performance gains must be measured continuously against a stock `git-http-backend` baseline rather than assumed:
+- **Prometheus Instrumentation (Day 1):** Exposed at `GET /metrics` covering push/fetch latency histograms (`p50`/`p95`/`p99`), CAS conflicts, packfile throughput, $O(\log \Delta)$ fetch-plan pack counts, cache hit ratio, singleflight coalescing, compaction lag, and derived-data lag.
+- **Reproducible Benchmark Harness:** Automated load tests comparing `graftwood-server` vs. stock Git on concurrent branch pushes (10/50/500 writers), repeated CI fetches, server CPU/RSS usage, and zero-checkout agent operations.
+
+---
+
+## 8. Phased Roadmap
 
 - **Phase 0 (Current Scaffold):** Workspace crates, pure `gw-core` domain model & traits, in-memory `MetaStore` + `BlobStore`, greedy $O(\log \Delta)$ cover planner, and initial `gw-sim` invariant tests.
 - **Phase 1 (MVP):** Wire `gix` packfile stream validation, HTTP Git Protocol v2 (`receive-pack` + `upload-pack` with `packfile-uri`), SQLite + Local FS backends, and `L0` → `L1` compaction. End-to-end `git push` / `git fetch` with stock `git`.
