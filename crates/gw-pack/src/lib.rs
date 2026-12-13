@@ -6,7 +6,10 @@
 pub mod delta;
 pub mod objects;
 
-pub use objects::{ParsedCommit, TreeEntry, parse_commit, parse_tree};
+pub use objects::{
+    ParsedCommit, TreeEntry, build_tree_hierarchy, parse_commit, parse_tree, serialize_commit,
+    serialize_tree,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;

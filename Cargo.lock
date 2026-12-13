@@ -759,6 +759,7 @@ dependencies = [
  "gw-derived",
  "gw-git",
  "gw-meta",
+ "gw-pack",
  "gw-store",
  "metrics",
  "metrics-exporter-prometheus",
