@@ -8,6 +8,7 @@ use crate::types::{Cover, Oid, PackId, RefName, RefVersion, RepoId, VersionSeq};
 pub trait MetaStore: Send + Sync {
     /// Atomically advance `(repo_id, ref_name)` if its current tip matches `expected_prev_oid`.
     /// Also records an L0 `Cover` for the newly created version.
+    #[allow(clippy::too_many_arguments)]
     fn append_ref_version(
         &self,
         repo_id: &RepoId,
@@ -29,6 +30,15 @@ pub trait MetaStore: Send + Sync {
         repo_id: &RepoId,
         ref_name: &RefName,
         seq: VersionSeq,
+    ) -> Result<Option<RefVersion>>;
+
+    /// Look up the latest `RefVersion` on `ref_name` whose tip matches `tip_oid`
+    /// (used to map Git `have` OIDs to ref-version sequence numbers in $O(1)$).
+    fn find_version_by_tip_oid(
+        &self,
+        repo_id: &RepoId,
+        ref_name: &RefName,
+        tip_oid: &Oid,
     ) -> Result<Option<RefVersion>>;
 
     /// Scoped ref listing (Scion lesson: avoid global ref scans by requiring a prefix).

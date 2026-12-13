@@ -38,3 +38,49 @@ impl<'a> PackCache<'a> {
         self.origin.get_pack(pack_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gw_core::GwError;
+    use std::collections::HashMap;
+    use std::sync::RwLock;
+
+    struct DummyStore(RwLock<HashMap<PackId, Vec<u8>>>);
+
+    impl BlobStore for DummyStore {
+        fn put_pack(&self, pack_id: &PackId, bytes: &[u8]) -> Result<()> {
+            self.0
+                .write()
+                .unwrap()
+                .insert(pack_id.clone(), bytes.to_vec());
+            Ok(())
+        }
+        fn get_pack(&self, pack_id: &PackId) -> Result<Vec<u8>> {
+            self.0
+                .read()
+                .unwrap()
+                .get(pack_id)
+                .cloned()
+                .ok_or_else(|| GwError::PackNotFound(pack_id.clone()))
+        }
+        fn exists(&self, pack_id: &PackId) -> Result<bool> {
+            Ok(self.0.read().unwrap().contains_key(pack_id))
+        }
+    }
+
+    #[test]
+    fn cache_fetches_existing_pack_and_errors_on_missing() {
+        let store = DummyStore(RwLock::new(HashMap::new()));
+        let id = PackId::from_hex(format!("{:064x}", 7)).unwrap();
+        let missing = PackId::from_hex(format!("{:064x}", 8)).unwrap();
+        store.put_pack(&id, b"immutable-pack").unwrap();
+
+        let cache = PackCache::new(&store, CachePolicy::default());
+        assert_eq!(cache.fetch_pack(&id).unwrap(), b"immutable-pack");
+        assert!(matches!(
+            cache.fetch_pack(&missing),
+            Err(GwError::PackNotFound(_))
+        ));
+    }
+}

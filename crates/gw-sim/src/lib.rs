@@ -119,9 +119,15 @@ pub fn run_simulation(seed: u64, branches: usize, ops: usize) {
         // 5. Verify random historical fetch plans resolve completely and all packs exist in BlobStore.
         let want_seq: VersionSeq = committed.seq;
         let have_seq: VersionSeq = rng.gen_range(want_seq);
-        let response =
-            plan_fetch_uris(&meta, "https://cache.local", &repo, ref_name, have_seq, want_seq)
-                .unwrap();
+        let response = plan_fetch_uris(
+            &meta,
+            "https://cache.local",
+            &repo,
+            ref_name,
+            have_seq,
+            want_seq,
+        )
+        .unwrap();
 
         assert!(!response.uris.is_empty());
         for entry in &response.uris {
@@ -153,18 +159,45 @@ mod tests {
         let feat = RefName::new("refs/heads/feat").unwrap();
 
         let v1 = meta
-            .append_ref_version(&repo, &main, None, synth_oid(1), synth_pack_id(1), 64, 1, vec![])
+            .append_ref_version(
+                &repo,
+                &main,
+                None,
+                synth_oid(1),
+                synth_pack_id(1),
+                64,
+                1,
+                vec![],
+            )
             .unwrap();
 
         // Stale CAS on `main` fails.
         let err = meta
-            .append_ref_version(&repo, &main, None, synth_oid(2), synth_pack_id(2), 64, 1, vec![])
+            .append_ref_version(
+                &repo,
+                &main,
+                None,
+                synth_oid(2),
+                synth_pack_id(2),
+                64,
+                1,
+                vec![],
+            )
             .unwrap_err();
         assert!(matches!(err, GwError::CasConflict { .. }));
 
         // Unrelated branch `feat` commits cleanly.
         let feat_v1 = meta
-            .append_ref_version(&repo, &feat, None, synth_oid(3), synth_pack_id(3), 64, 1, vec![])
+            .append_ref_version(
+                &repo,
+                &feat,
+                None,
+                synth_oid(3),
+                synth_pack_id(3),
+                64,
+                1,
+                vec![],
+            )
             .unwrap();
         assert_eq!(feat_v1.seq, 1);
         assert_eq!(v1.seq, 1);

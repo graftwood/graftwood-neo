@@ -9,8 +9,15 @@ name = "graftwood-server"
 path = "src/main.rs"
 
 [dependencies]
-gw-cache.workspace = true
+axum.workspace = true
+clap.workspace = true
+flate2.workspace = true
 gw-compactor.workspace = true
+gw-core.workspace = true
 gw-derived.workspace = true
+gw-git.workspace = true
 gw-meta.workspace = true
 gw-store.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+tokio.workspace = true

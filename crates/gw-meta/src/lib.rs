@@ -1,7 +1,11 @@
 //! Per-ref causal metadata store implementations.
 //!
-//! Includes `InMemoryMetaStore` for deterministic simulation and testing.
-//! Phase 1 adds SQLite (zero-config dev) and Phase 2 adds Postgres/KV backends.
+//! Includes `InMemoryMetaStore` (tests/sim) and `SqliteMetaStore` (zero-config dev).
+//! Phase 2 adds Postgres/KV backends.
+
+pub mod sqlite;
+
+pub use sqlite::SqliteMetaStore;
 
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -128,6 +132,27 @@ impl MetaStore for InMemoryMetaStore {
             .and_then(|st| st.versions.get((seq - 1) as usize).cloned()))
     }
 
+    fn find_version_by_tip_oid(
+        &self,
+        repo_id: &RepoId,
+        ref_name: &RefName,
+        tip_oid: &Oid,
+    ) -> Result<Option<RefVersion>> {
+        let map = self
+            .refs
+            .read()
+            .map_err(|e| GwError::Storage(format!("lock poisoned: {e}")))?;
+        Ok(map
+            .get(&(repo_id.clone(), ref_name.clone()))
+            .and_then(|st| {
+                st.versions
+                    .iter()
+                    .rev()
+                    .find(|v| &v.tip_oid == tip_oid)
+                    .cloned()
+            }))
+    }
+
     fn list_refs_with_prefix(&self, repo_id: &RepoId, prefix: &str) -> Result<Vec<RefVersion>> {
         let map = self
             .refs
@@ -181,5 +206,117 @@ impl MetaStore for InMemoryMetaStore {
             .filter(|c| c.end_seq > after_seq && c.start_seq <= up_to_seq)
             .cloned()
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn oid(n: u64) -> Oid {
+        Oid::from_hex(format!("{n:040x}")).unwrap()
+    }
+
+    fn pack(n: u64) -> PackId {
+        PackId::from_hex(format!("{n:064x}")).unwrap()
+    }
+
+    fn run_conformance(store: &dyn MetaStore) {
+        let repo = RepoId::new("test-repo");
+        let main = RefName::new("refs/heads/main").unwrap();
+        let feat = RefName::new("refs/heads/agent/1").unwrap();
+
+        // Append v1 on main
+        let v1 = store
+            .append_ref_version(&repo, &main, None, oid(1), pack(1), 100, 2, vec![])
+            .unwrap();
+        assert_eq!(v1.seq, 1);
+
+        // Stale CAS fails
+        let err = store
+            .append_ref_version(&repo, &main, None, oid(2), pack(2), 100, 2, vec![])
+            .unwrap_err();
+        assert!(matches!(err, GwError::CasConflict { .. }));
+
+        // Valid CAS advances main to v2
+        let v2 = store
+            .append_ref_version(&repo, &main, Some(&oid(1)), oid(2), pack(2), 120, 3, vec![])
+            .unwrap();
+        assert_eq!(v2.seq, 2);
+
+        // Lookup by tip OID works
+        let found = store
+            .find_version_by_tip_oid(&repo, &main, &oid(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.seq, 1);
+
+        // Causal dep check succeeds for existing main@2 and fails for missing main@99
+        let feat_v1 = store
+            .append_ref_version(
+                &repo,
+                &feat,
+                None,
+                oid(10),
+                pack(10),
+                80,
+                1,
+                vec![RefVersionId {
+                    ref_name: main.clone(),
+                    seq: 2,
+                }],
+            )
+            .unwrap();
+        assert_eq!(feat_v1.causal_deps.len(), 1);
+
+        let dep_err = store
+            .append_ref_version(
+                &repo,
+                &feat,
+                Some(&oid(10)),
+                oid(11),
+                pack(11),
+                80,
+                1,
+                vec![RefVersionId {
+                    ref_name: main.clone(),
+                    seq: 99,
+                }],
+            )
+            .unwrap_err();
+        assert!(matches!(dep_err, GwError::MissingCausalDep(_)));
+
+        // Prefix-scoped ref listing
+        let agent_refs = store
+            .list_refs_with_prefix(&repo, "refs/heads/agent/")
+            .unwrap();
+        assert_eq!(agent_refs.len(), 1);
+        assert_eq!(agent_refs[0].ref_name, feat);
+
+        // Cover registration and range query
+        store
+            .put_cover(Cover {
+                repo_id: repo.clone(),
+                ref_name: main.clone(),
+                level: 1,
+                start_seq: 1,
+                end_seq: 2,
+                pack_id: pack(99),
+                byte_size: 180,
+                object_count: 5,
+            })
+            .unwrap();
+        let covers = store.list_covers_in_range(&repo, &main, 0, 2).unwrap();
+        assert_eq!(covers.len(), 3); // 2 L0 + 1 L1
+    }
+
+    #[test]
+    fn in_memory_conformance() {
+        run_conformance(&InMemoryMetaStore::new());
+    }
+
+    #[test]
+    fn sqlite_conformance() {
+        run_conformance(&SqliteMetaStore::open_in_memory().unwrap());
     }
 }
