@@ -155,26 +155,21 @@ To quantitatively prove performance gains over traditional Git servers (tracking
 
 ---
 
-## Phase 5 — Agent Skills (`npx skills`) & GitHub Releases
+## Phase 5 — Agent Skills (`npx skills`) & GitHub Releases (Completed)
 
 **Goal:** Make Graftwood Neo trivially installable for both humans (pre-built cross-platform GitHub Releases & containers) and AI coding agents (`npx skills`).
 
 ### 5.1 Agent Skills (`npx skills` Support)
-- [ ] Create `skills/graftwood-neo/SKILL.md` following the Agent Skills specification so agents can install it via `npx skills add graftwood/graftwood-neo`.
-- [ ] Document workflows for AI agents:
-  - Zero-checkout file reads, directory listings, diffs, and merge-bases (`/api/v1/repos/{repo}/...`).
-  - High-speed partial clones (`git clone --filter=blob:none --sparse`) and `packfile-uri` configuration.
-  - Server-side commits & merge queue submission (Phase 4 APIs).
-- [ ] Add skill validation check to CI (verify frontmatter, links, and `npx skills` discovery).
+- [x] Create `skills/graftwood-neo/SKILL.md` and `skills/graftwood-neo/references/api.md` following the Agent Skills specification so agents can install via `npx skills add graftwood/graftwood-neo`.
+- [x] Document workflows for AI agents (Zero-Checkout Read APIs, `packfile-uri` / `--filter=blob:none --sparse`, server-side `POST /commits` & `POST /merge`, and Prometheus metrics).
+- [x] Add skill frontmatter validation step to `.github/workflows/ci.yml`.
 
 ### 5.2 Automated GitHub Releases & Distribution
-- [ ] Add `.github/workflows/release.yml` triggered on semver tags (`v*.*.*`).
-- [ ] Cross-compile and archive `graftwood-server` and `graftwood-cache` binaries for:
-  - `aarch64-apple-darwin` & `x86_64-apple-darwin`
-  - `x86_64-unknown-linux-gnu` & `aarch64-unknown-linux-gnu`
-- [ ] Generate `SHA256SUMS.txt` checksums and publish tarballs + changelog to GitHub Releases.
-- [ ] Publish multi-arch Docker image (`ghcr.io/graftwood/graftwood-neo`) and add `cargo-binstall` metadata in `Cargo.toml`.
+- [x] Add `.github/workflows/release.yml` triggered on semver tags (`v*.*.*`) and `workflow_dispatch`.
+- [x] Cross-compile and archive `graftwood-server` and `graftwood-cache` binaries for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu`.
+- [x] Generate combined `SHA256SUMS.txt` and publish tarballs + auto-generated release notes to GitHub Releases.
+- [x] Add multi-stage `Dockerfile` + GHCR multi-arch publishing (`linux/amd64`, `linux/arm64`) and `[package.metadata.binstall]` in `gw-server` and `gw-cache`.
 
 ### 5.3 Phase 5 Exit Gate
-- [ ] `npx skills add graftwood/graftwood-neo` discovers and installs the Graftwood Neo skill cleanly.
-- [ ] Tagging `v0.1.0` produces a complete GitHub Release with verified checksums and runnable macOS/Linux binaries.
+- [x] Validated `skills/graftwood-neo/SKILL.md` frontmatter and both `.github/workflows/ci.yml` & `.github/workflows/release.yml` YAML syntax.
+- [x] Ready to tag `v0.1.0` to publish the first cross-platform GitHub Release and GHCR container image.

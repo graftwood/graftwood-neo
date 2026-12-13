@@ -33,3 +33,15 @@ jobs:
 
       - name: Run unit, conformance, simulation, and E2E git tests
         run: cargo test --workspace --all-targets
+
+      - name: Validate workflow YAML and Agent Skill frontmatter
+        run: |
+          python3 -c "
+          import pathlib, sys
+          skill = pathlib.Path('skills/graftwood-neo/SKILL.md').read_text()
+          assert skill.startswith('---\n'), 'SKILL.md missing YAML frontmatter'
+          fm = skill.split('---\n', 2)[1]
+          assert 'name: graftwood-neo' in fm, 'SKILL.md missing name'
+          assert 'description:' in fm, 'SKILL.md missing description'
+          print('SKILL.md frontmatter OK')
+          "

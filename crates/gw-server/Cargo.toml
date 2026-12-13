@@ -8,6 +8,11 @@ license.workspace = true
 name = "graftwood-server"
 path = "src/main.rs"
 
+[package.metadata.binstall]
+pkg-url = "https://github.com/graftwood/graftwood-neo/releases/download/v{ version }/graftwood-neo-v{ version }-{ target }.tar.gz"
+bin-dir = "graftwood-neo-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
 [dependencies]
 axum.workspace = true
 clap.workspace = true
