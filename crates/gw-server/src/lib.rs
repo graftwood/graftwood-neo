@@ -5,6 +5,7 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Instant;
 
+use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -14,14 +15,15 @@ use axum::routing::{get, post};
 use flate2::read::GzDecoder;
 use gw_cache::{CacheError, CachePolicy, ExpressCache};
 use gw_compactor::{CompactionPolicy, compact_ref_once};
-use gw_core::{BlobStore, MetaStore, PackId, RepoId};
-use gw_derived::DerivedRegistry;
+use gw_core::{BlobStore, MetaStore, Oid, PackId, RefName, RepoId};
+use gw_derived::{DerivedIndex, DerivedRegistry};
 use gw_git::{
-    GitConfig, handle_receive_pack, handle_upload_pack_v2, receive_pack_info_refs,
+    GitConfig, handle_receive_pack, handle_upload_pack_v2_with_lookup, receive_pack_info_refs,
     upload_pack_info_refs_v2,
 };
 use metrics::{counter, gauge, histogram};
 use metrics_exporter_prometheus::PrometheusHandle;
+use serde_json::json;
 
 pub struct AppState {
     pub meta: Arc<dyn MetaStore>,
@@ -31,6 +33,7 @@ pub struct AppState {
     pub compaction_policy: CompactionPolicy,
     pub enable_compactor: bool,
     pub derived: Arc<DerivedRegistry>,
+    pub derived_index: Arc<DerivedIndex>,
     pub metrics_handle: Option<PrometheusHandle>,
 }
 
@@ -41,13 +44,15 @@ impl AppState {
         git_config: GitConfig,
         compaction_policy: CompactionPolicy,
         enable_compactor: bool,
-        derived: Arc<DerivedRegistry>,
+        mut derived: DerivedRegistry,
         metrics_handle: Option<PrometheusHandle>,
     ) -> Self {
         let pack_cache = Arc::new(ExpressCache::new(
             Arc::clone(&blobs),
             CachePolicy::default(),
         ));
+        let derived_index = Arc::new(DerivedIndex::new(Arc::clone(&blobs)));
+        derived.register(Arc::clone(&derived_index) as Arc<dyn gw_core::DerivedWorker>);
         Self {
             meta,
             blobs,
@@ -55,7 +60,8 @@ impl AppState {
             git_config,
             compaction_policy,
             enable_compactor,
-            derived,
+            derived: Arc::new(derived),
+            derived_index,
             metrics_handle,
         }
     }
@@ -66,6 +72,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics_handler))
         .route("/packs/{pack_id}", get(serve_pack))
+        // Scion-inspired Zero-Checkout Read-Only Agent APIs
+        .route("/api/v1/repos/{repo}/tree/{rev}", get(agent_tree_root))
+        .route(
+            "/api/v1/repos/{repo}/tree/{rev}/{*path}",
+            get(agent_tree_path),
+        )
+        .route("/api/v1/repos/{repo}/blob/{rev}/{*path}", get(agent_blob))
+        .route("/api/v1/repos/{repo}/diff/{base}/{head}", get(agent_diff))
+        .route(
+            "/api/v1/repos/{repo}/merge-base/{a}/{b}",
+            get(agent_merge_base),
+        )
+        // Git Smart HTTP Protocol v2 & receive-pack
         .route("/{repo}/info/refs", get(info_refs))
         .route("/{repo}/git-upload-pack", post(upload_pack))
         .route("/{repo}/git-receive-pack", post(receive_pack))
@@ -175,12 +194,14 @@ async fn upload_pack(
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
 
-    match handle_upload_pack_v2(
+    let lookup = |oid: &Oid| state.derived_index.get_object(oid);
+    match handle_upload_pack_v2_with_lookup(
         state.meta.as_ref(),
         state.blobs.as_ref(),
         &repo_id,
         &state.git_config,
         &body,
+        Some(&lookup),
     ) {
         Ok(outcome) => {
             let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -332,4 +353,142 @@ async fn serve_pack(
             .into_response(),
         Err(CacheError::Origin(msg)) => (StatusCode::BAD_GATEWAY, msg).into_response(),
     }
+}
+
+/// Resolves a revision string (either a 40/64-char hex OID or a branch name like `main`).
+fn resolve_rev_oid(state: &AppState, repo_id: &RepoId, rev: &str) -> Result<Oid, String> {
+    if let Ok(oid) = Oid::from_hex(rev) {
+        return Ok(oid);
+    }
+    let full_ref = if rev.starts_with("refs/") {
+        rev.to_string()
+    } else {
+        format!("refs/heads/{rev}")
+    };
+    let ref_name = RefName::new(full_ref).map_err(|e| e.to_string())?;
+    state
+        .meta
+        .get_latest_ref(repo_id, &ref_name)
+        .map_err(|e| e.to_string())?
+        .map(|rv| rv.tip_oid)
+        .ok_or_else(|| format!("ref or commit not found: {rev}"))
+}
+
+async fn agent_tree_root(
+    State(state): State<Arc<AppState>>,
+    Path((repo, rev)): Path<(String, String)>,
+) -> Response {
+    agent_tree_inner(state, repo, rev, String::new()).await
+}
+
+async fn agent_tree_path(
+    State(state): State<Arc<AppState>>,
+    Path((repo, rev, path)): Path<(String, String, String)>,
+) -> Response {
+    agent_tree_inner(state, repo, rev, path).await
+}
+
+async fn agent_tree_inner(
+    state: Arc<AppState>,
+    repo: String,
+    rev: String,
+    path: String,
+) -> Response {
+    let start = Instant::now();
+    let repo_id = normalize_repo_id(&repo);
+    let commit_oid = match resolve_rev_oid(&state, &repo_id, &rev) {
+        Ok(oid) => oid,
+        Err(e) => return (StatusCode::NOT_FOUND, e).into_response(),
+    };
+    match state.derived_index.list_tree(&commit_oid, &path) {
+        Ok(entries) => {
+            histogram!("gw_agent_api_duration_ms", "endpoint" => "tree")
+                .record(start.elapsed().as_secs_f64() * 1000.0);
+            Json(json!({ "commit": commit_oid.as_str(), "path": path, "entries": entries }))
+                .into_response()
+        }
+        Err(e) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
+    }
+}
+
+async fn agent_blob(
+    State(state): State<Arc<AppState>>,
+    Path((repo, rev, path)): Path<(String, String, String)>,
+) -> Response {
+    let start = Instant::now();
+    let repo_id = normalize_repo_id(&repo);
+    let commit_oid = match resolve_rev_oid(&state, &repo_id, &rev) {
+        Ok(oid) => oid,
+        Err(e) => return (StatusCode::NOT_FOUND, e).into_response(),
+    };
+    match state.derived_index.read_blob(&commit_oid, &path) {
+        Ok(bytes) => {
+            histogram!("gw_agent_api_duration_ms", "endpoint" => "blob")
+                .record(start.elapsed().as_secs_f64() * 1000.0);
+            (
+                StatusCode::OK,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                )],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
+    }
+}
+
+async fn agent_diff(
+    State(state): State<Arc<AppState>>,
+    Path((repo, base, head)): Path<(String, String, String)>,
+) -> Response {
+    let start = Instant::now();
+    let repo_id = normalize_repo_id(&repo);
+    let base_oid = match resolve_rev_oid(&state, &repo_id, &base) {
+        Ok(oid) => oid,
+        Err(e) => return (StatusCode::NOT_FOUND, e).into_response(),
+    };
+    let head_oid = match resolve_rev_oid(&state, &repo_id, &head) {
+        Ok(oid) => oid,
+        Err(e) => return (StatusCode::NOT_FOUND, e).into_response(),
+    };
+    match state.derived_index.diff_commits(&base_oid, &head_oid) {
+        Ok(files) => {
+            histogram!("gw_agent_api_duration_ms", "endpoint" => "diff")
+                .record(start.elapsed().as_secs_f64() * 1000.0);
+            Json(json!({
+                "base": base_oid.as_str(),
+                "head": head_oid.as_str(),
+                "files": files
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
+    }
+}
+
+async fn agent_merge_base(
+    State(state): State<Arc<AppState>>,
+    Path((repo, a, b)): Path<(String, String, String)>,
+) -> Response {
+    let start = Instant::now();
+    let repo_id = normalize_repo_id(&repo);
+    let oid_a = match resolve_rev_oid(&state, &repo_id, &a) {
+        Ok(oid) => oid,
+        Err(e) => return (StatusCode::NOT_FOUND, e).into_response(),
+    };
+    let oid_b = match resolve_rev_oid(&state, &repo_id, &b) {
+        Ok(oid) => oid,
+        Err(e) => return (StatusCode::NOT_FOUND, e).into_response(),
+    };
+    let mb = state.derived_index.merge_base(&oid_a, &oid_b);
+    histogram!("gw_agent_api_duration_ms", "endpoint" => "merge_base")
+        .record(start.elapsed().as_secs_f64() * 1000.0);
+    Json(json!({
+        "a": oid_a.as_str(),
+        "b": oid_b.as_str(),
+        "merge_base": mb.map(|o| o.as_str().to_string())
+    }))
+    .into_response()
 }

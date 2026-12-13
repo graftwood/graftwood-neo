@@ -709,6 +709,10 @@ name = "gw-derived"
 version = "0.1.0"
 dependencies = [
  "gw-core",
+ "gw-pack",
+ "metrics",
+ "serde",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -758,6 +762,8 @@ dependencies = [
  "gw-store",
  "metrics",
  "metrics-exporter-prometheus",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

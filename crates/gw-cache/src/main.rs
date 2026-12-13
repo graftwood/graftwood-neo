@@ -13,11 +13,15 @@ use metrics_exporter_prometheus::PrometheusBuilder;
 #[derive(Parser, Debug)]
 #[command(
     name = "graftwood-cache",
-    about = "Express-style immutable packfile HTTP cache with singleflight and circuit breaker"
+    about = "Express-style immutable packfile HTTP cache with singleflight, circuit breaker, and node-proxy mode"
 )]
 struct Args {
     #[arg(long, default_value = "127.0.0.1:8081")]
     listen: SocketAddr,
+
+    /// Operating mode: `regional` (Express tier) or `node-proxy` (Scion-style host-local shared cache).
+    #[arg(long, default_value = "regional")]
+    mode: String,
 
     /// Directory containing origin content-addressed packfiles.
     #[arg(long)]
@@ -53,7 +57,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     println!(
-        "graftwood-cache listening on http://{} (metrics at /metrics)",
+        "graftwood-cache (mode={}) listening on http://{} (metrics at /metrics)",
+        args.mode,
         listener.local_addr()?
     );
     axum::serve(listener, build_cache_router(state)).await?;

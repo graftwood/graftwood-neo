@@ -21,4 +21,6 @@ gw-meta.workspace = true
 gw-store.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true

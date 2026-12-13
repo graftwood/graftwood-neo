@@ -11,7 +11,10 @@ use gw_core::{
     BlobStore, FetchPlan, GwError, MetaStore, Oid, PackId, RefName, RefVersion, RefVersionId,
     RepoId, Result, VersionSeq, plan_covers,
 };
-use gw_pack::{empty_pack, merge_packs, resolve_thin_packs, validate_pack};
+use gw_pack::{
+    ObjectKind, build_pack, empty_pack, extract_pack_all_objects, merge_packs, resolve_thin_packs,
+    validate_pack,
+};
 
 use crate::pktline::{PktLine, read_pkt, write_delim, write_flush, write_pkt, write_sideband};
 
@@ -102,7 +105,7 @@ pub fn upload_pack_info_refs_v2() -> Vec<u8> {
     write_pkt(&mut out, b"version 2\n");
     write_pkt(&mut out, b"agent=graftwood-neo/0.1\n");
     write_pkt(&mut out, b"ls-refs=unborn\n");
-    write_pkt(&mut out, b"fetch=packfile-uris\n");
+    write_pkt(&mut out, b"fetch=packfile-uris filter\n");
     write_pkt(&mut out, b"object-format=sha1\n");
     write_flush(&mut out);
     out
@@ -146,6 +149,9 @@ pub fn receive_pack_info_refs(
     Ok(out)
 }
 
+/// Optional lookup callback for serving on-demand promisor objects (e.g., from `DerivedIndex`).
+pub type ObjectLookup<'a> = &'a dyn Fn(&Oid) -> Option<(ObjectKind, Vec<u8>)>;
+
 /// Handles `POST /<repo>.git/git-upload-pack` (Git Protocol v2: `ls-refs` & `fetch`).
 pub fn handle_upload_pack_v2(
     meta: &dyn MetaStore,
@@ -153,6 +159,19 @@ pub fn handle_upload_pack_v2(
     repo_id: &RepoId,
     config: &GitConfig,
     body: &[u8],
+) -> Result<UploadPackOutcome> {
+    handle_upload_pack_v2_with_lookup(meta, blobs, repo_id, config, body, None)
+}
+
+/// Handles `POST /<repo>.git/git-upload-pack` with an optional derived object lookup for
+/// partial-clone (`--filter=blob:none`) on-demand promisor object fetches.
+pub fn handle_upload_pack_v2_with_lookup(
+    meta: &dyn MetaStore,
+    blobs: &dyn BlobStore,
+    repo_id: &RepoId,
+    config: &GitConfig,
+    body: &[u8],
+    object_lookup: Option<ObjectLookup<'_>>,
 ) -> Result<UploadPackOutcome> {
     let mut pos = 0usize;
     let mut command = String::new();
@@ -189,7 +208,7 @@ pub fn handle_upload_pack_v2(
                 used_packfile_uri: false,
             })
         }
-        "fetch" => handle_fetch(meta, blobs, repo_id, config, &args),
+        "fetch" => handle_fetch(meta, blobs, repo_id, config, &args, object_lookup),
         other => Err(GwError::Storage(format!(
             "unsupported git protocol v2 command: {other}"
         ))),
@@ -271,17 +290,26 @@ fn handle_ls_refs(
     Ok(out)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObjectFilter {
+    None,
+    BlobNone,
+    TreeZero,
+}
+
 fn handle_fetch(
     meta: &dyn MetaStore,
     blobs: &dyn BlobStore,
     repo_id: &RepoId,
     config: &GitConfig,
     args: &[String],
+    object_lookup: Option<ObjectLookup<'_>>,
 ) -> Result<UploadPackOutcome> {
     let mut wants: Vec<Oid> = Vec::new();
     let mut haves: HashSet<Oid> = HashSet::new();
     let mut has_done = false;
     let mut supports_packfile_uri = false;
+    let mut filter = ObjectFilter::None;
 
     for arg in args {
         if let Some(w) = arg.strip_prefix("want ") {
@@ -290,6 +318,12 @@ fn handle_fetch(
             haves.insert(Oid::from_hex(h.trim())?);
         } else if arg == "done" {
             has_done = true;
+        } else if let Some(f) = arg.strip_prefix("filter ") {
+            match f.trim() {
+                "blob:none" => filter = ObjectFilter::BlobNone,
+                "tree:0" => filter = ObjectFilter::TreeZero,
+                _ => {}
+            }
         } else if let Some(protos) = arg.strip_prefix("packfile-uris ")
             && protos
                 .split(',')
@@ -407,7 +441,80 @@ fn handle_fetch(
         write_delim(&mut out);
     }
 
+    // Handle on-demand promisor object fetches (e.g., lazy blob download in `--filter=blob:none`).
+    if planned_packs.is_empty()
+        && !wants.is_empty()
+        && let Some(lookup) = object_lookup
+    {
+        let mut found_objs: Vec<(ObjectKind, Vec<u8>)> = Vec::new();
+        for w in &wants {
+            if let Some(obj) = lookup(w) {
+                found_objs.push(obj);
+            }
+        }
+        let pack_bytes = if found_objs.is_empty() {
+            empty_pack()
+        } else {
+            let refs: Vec<(ObjectKind, &[u8])> =
+                found_objs.iter().map(|(k, d)| (*k, d.as_slice())).collect();
+            build_pack(&refs)?
+        };
+        write_pkt(&mut out, b"packfile\n");
+        write_sideband(&mut out, 1, &pack_bytes);
+        write_flush(&mut out);
+        return Ok(UploadPackOutcome {
+            response_body: out,
+            command: "fetch".into(),
+            planned_pack_count: 1,
+            used_packfile_uri: false,
+        });
+    }
+
     let planned_pack_count = planned_packs.len();
+
+    // Handle Git partial-clone object filters (`--filter=blob:none`, `--filter=tree:0`).
+    if filter != ObjectFilter::None && !planned_packs.is_empty() {
+        let mut all_objs: HashMap<Oid, (ObjectKind, Vec<u8>)> = HashMap::new();
+        let mut order: Vec<Oid> = Vec::new();
+        for pack_id in &planned_packs {
+            let bytes = blobs.get_pack(pack_id)?;
+            let extracted = extract_pack_all_objects(&bytes, &all_objs)?;
+            for (oid, kind, data) in extracted {
+                if !all_objs.contains_key(&oid) {
+                    all_objs.insert(oid.clone(), (kind, data));
+                    order.push(oid);
+                }
+            }
+        }
+        let filtered: Vec<(ObjectKind, &[u8])> = order
+            .iter()
+            .filter_map(|oid| {
+                let (kind, data) = &all_objs[oid];
+                let keep = match filter {
+                    ObjectFilter::None => true,
+                    ObjectFilter::BlobNone => *kind != ObjectKind::Blob,
+                    ObjectFilter::TreeZero => {
+                        *kind != ObjectKind::Blob && *kind != ObjectKind::Tree
+                    }
+                };
+                keep.then_some((*kind, data.as_slice()))
+            })
+            .collect();
+        let pack_bytes = if filtered.is_empty() {
+            empty_pack()
+        } else {
+            build_pack(&filtered)?
+        };
+        write_pkt(&mut out, b"packfile\n");
+        write_sideband(&mut out, 1, &pack_bytes);
+        write_flush(&mut out);
+        return Ok(UploadPackOutcome {
+            response_body: out,
+            command: "fetch".into(),
+            planned_pack_count,
+            used_packfile_uri: false,
+        });
+    }
 
     if supports_packfile_uri && !planned_packs.is_empty() {
         let base = config.cache_base_url.trim_end_matches('/');
