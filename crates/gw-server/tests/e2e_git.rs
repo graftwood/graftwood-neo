@@ -69,7 +69,7 @@ async fn e2e_git_push_compact_and_packfile_uri_clone() {
         },
         CompactionPolicy::default(), // fanout = 4 => L1 at seq 4
         true,
-        Arc::new(DerivedRegistry::new()),
+        DerivedRegistry::new(),
         None,
     ));
 
@@ -186,6 +186,140 @@ async fn e2e_git_push_compact_and_packfile_uri_clone() {
         !push_out.status.success(),
         "stale push to main should be rejected by per-ref CAS"
     );
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn http_get(url: &str) -> String {
+    let out = Command::new("curl")
+        .args(["-fsS", url])
+        .output()
+        .expect("curl failed");
+    assert!(
+        out.status.success(),
+        "GET {url} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_phase3_partial_clone_and_zero_checkout_agent_apis() {
+    let root = temp_dir("phase3-agent");
+    let data_dir = root.join("server-data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let meta = Arc::new(SqliteMetaStore::open(data_dir.join("meta.sqlite3")).unwrap());
+    let blobs = Arc::new(LocalFsBlobStore::new(data_dir.join("packs")).unwrap());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    let state = Arc::new(AppState::with_default_cache(
+        meta.clone(),
+        blobs.clone(),
+        GitConfig {
+            cache_base_url: base_url.clone(),
+            trunk_ref: "refs/heads/main".to_string(),
+            trunk_only_advertisement: false,
+        },
+        CompactionPolicy::default(),
+        true,
+        DerivedRegistry::new(),
+        None,
+    ));
+    let derived_index = Arc::clone(&state.derived_index);
+
+    let app = build_router(state);
+    let server_handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let remote_url = format!("{base_url}/agentrepo.git");
+
+    // 1. Seed `main` with nested files, then diverge `feat` from base commit.
+    let src = root.join("src-repo");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    run_git(&src, &["init", "-b", "main"]);
+    run_git(&src, &["remote", "add", "origin", &remote_url]);
+    std::fs::write(src.join("README.md"), "# Agent Repo\n").unwrap();
+    std::fs::write(src.join("src/lib.rs"), "pub fn version() -> u32 { 1 }\n").unwrap();
+    run_git(&src, &["add", "."]);
+    run_git(&src, &["commit", "-m", "base commit"]);
+    let base_sha = run_git(&src, &["rev-parse", "HEAD"]);
+    run_git(&src, &["push", "origin", "main"]);
+
+    // Diverging commit on `feat`
+    run_git(&src, &["checkout", "-b", "feat"]);
+    std::fs::write(src.join("src/lib.rs"), "pub fn version() -> u32 { 2 }\n").unwrap();
+    std::fs::write(src.join("src/extra.rs"), "pub const EXTRA: bool = true;\n").unwrap();
+    run_git(&src, &["add", "."]);
+    run_git(&src, &["commit", "-m", "feat commit"]);
+    let feat_sha = run_git(&src, &["rev-parse", "HEAD"]);
+    run_git(&src, &["push", "origin", "feat"]);
+
+    // Advance `main` as well so merge-base(main, feat) == base_sha
+    run_git(&src, &["checkout", "main"]);
+    std::fs::write(src.join("README.md"), "# Agent Repo v2\n").unwrap();
+    run_git(&src, &["add", "README.md"]);
+    run_git(&src, &["commit", "-m", "main docs update"]);
+    run_git(&src, &["push", "origin", "main"]);
+
+    // 2. Test Scion-inspired Changed-Path Bloom filter on `feat_sha`
+    let feat_oid = gw_core::Oid::from_hex(&feat_sha).unwrap();
+    assert!(derived_index.path_might_have_changed(&feat_oid, "src/lib.rs"));
+    assert!(derived_index.path_might_have_changed(&feat_oid, "src/extra.rs"));
+    assert!(!derived_index.path_might_have_changed(&feat_oid, "README.md"));
+
+    // 3. Test Zero-Checkout Agent REST APIs (<50ms, zero local clone!)
+    let t0 = std::time::Instant::now();
+    let blob_body = http_get(&format!(
+        "{base_url}/api/v1/repos/agentrepo/blob/feat/src/lib.rs"
+    ));
+    let zero_checkout_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(blob_body, "pub fn version() -> u32 { 2 }\n");
+    assert!(
+        zero_checkout_ms < 50.0,
+        "expected zero-checkout blob read <50ms, took {zero_checkout_ms:.2}ms"
+    );
+
+    let tree_json = http_get(&format!("{base_url}/api/v1/repos/agentrepo/tree/feat/src"));
+    assert!(tree_json.contains("lib.rs"));
+    assert!(tree_json.contains("extra.rs"));
+
+    let diff_json = http_get(&format!(
+        "{base_url}/api/v1/repos/agentrepo/diff/{base_sha}/feat"
+    ));
+    assert!(diff_json.contains("\"path\":\"src/lib.rs\""));
+    assert!(diff_json.contains("\"kind\":\"modified\""));
+    assert!(diff_json.contains("\"path\":\"src/extra.rs\""));
+    assert!(diff_json.contains("\"kind\":\"added\""));
+
+    let mb_json = http_get(&format!(
+        "{base_url}/api/v1/repos/agentrepo/merge-base/main/feat"
+    ));
+    assert!(mb_json.contains(&base_sha));
+
+    // 4. Test real `git clone --filter=blob:none --sparse` + on-demand promisor blob fetch!
+    let sparse_clone = root.join("sparse-clone");
+    run_git(
+        &root,
+        &[
+            "-c",
+            "protocol.version=2",
+            "clone",
+            "--filter=blob:none",
+            "--sparse",
+            &remote_url,
+            sparse_clone.to_str().unwrap(),
+        ],
+    );
+    // Expanding sparse-checkout triggers on-demand promisor blob fetch from DerivedIndex!
+    run_git(&sparse_clone, &["sparse-checkout", "set", "src"]);
+    let checked_out = std::fs::read_to_string(sparse_clone.join("src/lib.rs")).unwrap();
+    assert_eq!(checked_out, "pub fn version() -> u32 { 1 }\n");
 
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&root);

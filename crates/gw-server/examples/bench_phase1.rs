@@ -83,7 +83,7 @@ async fn main() {
         },
         CompactionPolicy::default(),
         true,
-        Arc::new(DerivedRegistry::new()),
+        DerivedRegistry::new(),
         Some(metrics_handle.clone()),
     ));
 

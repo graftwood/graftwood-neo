@@ -75,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         CompactionPolicy::default(),
         args.enable_compactor,
-        Arc::new(DerivedRegistry::new()),
+        DerivedRegistry::new(),
         Some(metrics_handle),
     ));
 

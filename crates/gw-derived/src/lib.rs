@@ -1,14 +1,22 @@
 //! Scion-inspired async recursive derived data workers.
 //!
-//! Decouples commit-graph skip lists, changed-path Bloom filters, and optional zero-checkout
+//! Decouples commit-graph skip lists, changed-path Bloom filters, and zero-checkout
 //! file/diff indexes from the $O(1)$ `git push` write path.
+
+pub mod bloom;
+pub mod index;
+
+pub use bloom::ChangedPathBloom;
+pub use index::{CommitNode, DerivedIndex, DiffKind, FileDiff, TreeEntryInfo};
+
+use std::sync::Arc;
 
 use gw_core::{DerivedWorker, RefVersion, Result};
 
 /// Registry dispatching newly committed `RefVersion` events to derived data workers.
 #[derive(Default)]
 pub struct DerivedRegistry {
-    workers: Vec<Box<dyn DerivedWorker>>,
+    workers: Vec<Arc<dyn DerivedWorker>>,
 }
 
 impl DerivedRegistry {
@@ -16,7 +24,7 @@ impl DerivedRegistry {
         Self::default()
     }
 
-    pub fn register(&mut self, worker: Box<dyn DerivedWorker>) {
+    pub fn register(&mut self, worker: Arc<dyn DerivedWorker>) {
         self.workers.push(worker);
     }
 
@@ -32,7 +40,6 @@ impl DerivedRegistry {
 mod tests {
     use super::*;
     use gw_core::{Oid, PackId, RefName, RepoId};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CountingWorker(Arc<AtomicUsize>);
@@ -51,8 +58,8 @@ mod tests {
     fn registry_notifies_all_registered_workers() {
         let count = Arc::new(AtomicUsize::new(0));
         let mut reg = DerivedRegistry::new();
-        reg.register(Box::new(CountingWorker(Arc::clone(&count))));
-        reg.register(Box::new(CountingWorker(Arc::clone(&count))));
+        reg.register(Arc::new(CountingWorker(Arc::clone(&count))));
+        reg.register(Arc::new(CountingWorker(Arc::clone(&count))));
 
         let rv = RefVersion {
             repo_id: RepoId::new("r"),

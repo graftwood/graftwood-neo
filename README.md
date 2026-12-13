@@ -6,8 +6,9 @@ An open-source, agent-scale, Git-compatible version control backend in Rust—mo
 - **Phase 0 (Foundation Scaffold):** Completed
 - **Phase 1 (MVP — Git Protocol v2, `packfile-uri`, SQLite, `L0 → L1` Compaction, Prometheus Metrics, CI):** Completed
 - **Phase 2 (Scale & Reliability — Express Cache + Singleflight + Circuit Breaker, Compaction Leases, Safe GC, Postgres/S3 Backends, TLA+ Spec, Chaos Sim, Grafana Dashboard):** Completed
-- **Phase 3 (Scion Agent Layer — Async Derived Data, Partial Clone, Zero-Checkout Read API):** Planned
+- **Phase 3 (Scion Agent Layer — Async Derived Data, Commit-Graph `merge-base`, Changed-Path Bloom Filters, Git Partial Clone `--filter=blob:none`, Node-Proxy Cache, Zero-Checkout Read APIs):** Completed
 - **Phase 4 (Server-Side Mutations & Agent Merge Queue):** Planned
+- **Phase 5 (Agent Skills `npx skills` & GitHub Releases):** Planned
 
 ## Highlights
 - **Git Protocol v2 Compatible:** Works with stock `git` clients via `packfile-uri` (+ inline fallback), scoped `ls-refs`, and streaming `receive-pack` with optional trunk-only base advertisement.
@@ -15,6 +16,7 @@ An open-source, agent-scale, Git-compatible version control backend in Rust—mo
 - **Immutable `L0` Packfiles & LSM Covers:** Stream-validated pushes compacted asynchronously into $O(\log \Delta)$ fetch covers (`L1..L4`) with distributed lease coordination and safe GC.
 - **Express Cache & Scion Failure Isolation:** `graftwood-cache` (and embedded server cache) with byte-bounded LRU, SHA-256 consistent-hashing ring, singleflight coalescing, and `503 Retry-After` circuit breaking.
 - **Pluggable Storage:** In-memory, SQLite + Local FS (zero-config dev), and optional `--features postgres` / `--features s3` (`object_store`) for production.
+- **Scion-Inspired Agent Layer:** Async `DerivedIndex` (commit-graph `merge-base`, 256-bit changed-path Bloom filters, object index), Git Protocol v2 partial clones (`--filter=blob:none`, `--filter=tree:0`) with on-demand promisor fetches, and `<50ms` Zero-Checkout REST APIs (`/api/v1/repos/{repo}/{tree,blob,diff,merge-base}`).
 - **Formal & Chaos Verification:** TLA+ specification (`specs/CausalRefStore.tla`) and deterministic chaos simulation (`gw-sim`).
 
 ## Measured Baseline Benchmarks (`--release`)

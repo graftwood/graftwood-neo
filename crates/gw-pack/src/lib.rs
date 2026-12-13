@@ -4,6 +4,9 @@
 //! repository, and merges `L0..Lk` packs into deduplicated cover packfiles.
 
 pub mod delta;
+pub mod objects;
+
+pub use objects::{ParsedCommit, TreeEntry, parse_commit, parse_tree};
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -385,6 +388,19 @@ pub fn resolve_thin_packs(base_packs: &[&[u8]], thin_packs: &[&[u8]]) -> Result<
     let trailer = Sha1::digest(&out);
     out.extend_from_slice(&trailer);
     Ok(out)
+}
+
+/// Public wrapper extracting all resolved `(Oid, ObjectKind, bytes)` objects from a packfile,
+/// using `external_bases` to resolve any `REF_DELTA` entries.
+pub fn extract_pack_all_objects(
+    pack: &[u8],
+    external_bases: &HashMap<Oid, (ObjectKind, Vec<u8>)>,
+) -> Result<Vec<(Oid, ObjectKind, Vec<u8>)>> {
+    let (objs, _unresolved) = extract_pack_objects(pack, external_bases)?;
+    Ok(objs
+        .into_iter()
+        .map(|(oid, (kind, data))| (oid, kind, data))
+        .collect())
 }
 
 #[allow(clippy::type_complexity)]
