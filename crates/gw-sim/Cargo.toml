@@ -1,0 +1,12 @@
+[package]
+name = "gw-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gw-compactor.workspace = true
+gw-core.workspace = true
+gw-git.workspace = true
+gw-meta.workspace = true
+gw-store.workspace = true

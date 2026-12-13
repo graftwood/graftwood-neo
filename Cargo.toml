@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/gw-core",
+    "crates/gw-meta",
+    "crates/gw-store",
+    "crates/gw-pack",
+    "crates/gw-compactor",
+    "crates/gw-git",
+    "crates/gw-cache",
+    "crates/gw-derived",
+    "crates/gw-sim",
+    "crates/gw-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+gw-core = { path = "crates/gw-core" }
+gw-meta = { path = "crates/gw-meta" }
+gw-store = { path = "crates/gw-store" }
+gw-compactor = { path = "crates/gw-compactor" }
+gw-git = { path = "crates/gw-git" }
+gw-cache = { path = "crates/gw-cache" }
+gw-derived = { path = "crates/gw-derived" }
