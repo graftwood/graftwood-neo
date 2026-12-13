@@ -1,10 +1,19 @@
-//! LSM-style background cover compaction policy (`L0` -> `L1..L4`).
+//! LSM-style background cover compaction policy (`L0` -> `L1..L4`), lease coordination,
+//! and safe garbage collection.
 //!
 //! Covers form a geometric skip-list over a ref's version history so fetch planning runs in
 //! $O(\log \Delta)$ metadata reads without dynamic server-side repacking.
 
+pub mod gc;
+pub mod lease;
+
+use std::time::Duration;
+
 use gw_core::{BlobStore, Cover, MetaStore, RefName, RepoId, Result, VersionSeq, plan_covers};
 use gw_pack::merge_packs;
+
+pub use gc::{GcPolicy, GcReport, collect_garbage};
+pub use lease::{InMemoryLeaseManager, LeaseKey, LeaseManager};
 
 /// Defines geometric fanout for each cover level (e.g., fanout 4 => L1=4, L2=16, L3=64, L4=256).
 #[derive(Debug, Clone, Copy)]
@@ -68,15 +77,13 @@ impl CompactionPolicy {
     }
 }
 
-/// Runs one compaction pass for `(repo_id, ref_name)`, materializing any missing aligned covers
-/// (`L1..max_level`) by merging the minimal existing covers covering each window.
-///
-/// Safe to retry/restart: cover writes and metadata registrations are idempotent.
-/// Returns the number of newly created covers.
-pub fn compact_ref_once(
+/// Runs one compaction pass for `(repo_id, ref_name)` with optional distributed lease coordination,
+/// materializing any missing aligned covers (`L1..max_level`).
+pub fn compact_ref_with_leases(
     meta: &dyn MetaStore,
     blobs: &dyn BlobStore,
     policy: &CompactionPolicy,
+    leases: Option<(&dyn LeaseManager, &str, Duration)>,
     repo_id: &RepoId,
     ref_name: &RefName,
 ) -> Result<usize> {
@@ -88,43 +95,68 @@ pub fn compact_ref_once(
     let mut created = 0usize;
 
     for job in jobs {
-        // Plan the minimal existing covers (from lower levels) spanning [start_seq, end_seq].
+        let lease_key = LeaseKey {
+            repo_id: repo_id.clone(),
+            ref_name: ref_name.clone(),
+            level: job.target_level,
+            start_seq: job.start_seq,
+            end_seq: job.end_seq,
+        };
+        if let Some((mgr, holder, ttl)) = leases
+            && !mgr.try_acquire(&lease_key, holder, ttl)
+        {
+            continue;
+        }
+
         let lower_covers: Vec<Cover> = existing
             .iter()
             .filter(|c| c.level < job.target_level)
             .cloned()
             .collect();
         let plan = plan_covers(job.start_seq - 1, job.end_seq, &lower_covers)?;
-        if plan.packs.is_empty() {
-            continue;
+        if !plan.packs.is_empty() {
+            let raw_packs: Vec<Vec<u8>> = plan
+                .packs
+                .iter()
+                .map(|id| blobs.get_pack(id))
+                .collect::<Result<Vec<_>>>()?;
+            let slices: Vec<&[u8]> = raw_packs.iter().map(|v| v.as_slice()).collect();
+
+            let (merged_bytes, validated) = merge_packs(&slices)?;
+            blobs.put_pack(&validated.pack_id, &merged_bytes)?;
+
+            let cover = Cover {
+                repo_id: repo_id.clone(),
+                ref_name: ref_name.clone(),
+                level: job.target_level,
+                start_seq: job.start_seq,
+                end_seq: job.end_seq,
+                pack_id: validated.pack_id,
+                byte_size: validated.byte_size,
+                object_count: validated.object_count,
+            };
+            meta.put_cover(cover.clone())?;
+            existing.push(cover);
+            created += 1;
         }
 
-        let raw_packs: Vec<Vec<u8>> = plan
-            .packs
-            .iter()
-            .map(|id| blobs.get_pack(id))
-            .collect::<Result<Vec<_>>>()?;
-        let slices: Vec<&[u8]> = raw_packs.iter().map(|v| v.as_slice()).collect();
-
-        let (merged_bytes, validated) = merge_packs(&slices)?;
-        blobs.put_pack(&validated.pack_id, &merged_bytes)?;
-
-        let cover = Cover {
-            repo_id: repo_id.clone(),
-            ref_name: ref_name.clone(),
-            level: job.target_level,
-            start_seq: job.start_seq,
-            end_seq: job.end_seq,
-            pack_id: validated.pack_id,
-            byte_size: validated.byte_size,
-            object_count: validated.object_count,
-        };
-        meta.put_cover(cover.clone())?;
-        existing.push(cover);
-        created += 1;
+        if let Some((mgr, holder, _)) = leases {
+            mgr.release(&lease_key, holder);
+        }
     }
 
     Ok(created)
+}
+
+/// Convenience wrapper running one compaction pass without external lease coordination.
+pub fn compact_ref_once(
+    meta: &dyn MetaStore,
+    blobs: &dyn BlobStore,
+    policy: &CompactionPolicy,
+    repo_id: &RepoId,
+    ref_name: &RefName,
+) -> Result<usize> {
+    compact_ref_with_leases(meta, blobs, policy, None, repo_id, ref_name)
 }
 
 #[cfg(test)]

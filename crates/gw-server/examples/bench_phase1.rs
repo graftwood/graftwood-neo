@@ -73,19 +73,19 @@ async fn main() {
     let base_url = format!("http://{addr}");
     let remote_url = format!("{base_url}/bench.git");
 
-    let state = Arc::new(AppState {
+    let state = Arc::new(AppState::with_default_cache(
         meta,
         blobs,
-        git_config: GitConfig {
+        GitConfig {
             cache_base_url: base_url.clone(),
             trunk_ref: "refs/heads/main".to_string(),
             trunk_only_advertisement: true, // Pando trunk-only mode
         },
-        compaction_policy: CompactionPolicy::default(),
-        enable_compactor: true,
-        derived: Arc::new(DerivedRegistry::new()),
-        metrics_handle: Some(metrics_handle.clone()),
-    });
+        CompactionPolicy::default(),
+        true,
+        Arc::new(DerivedRegistry::new()),
+        Some(metrics_handle.clone()),
+    ));
 
     let app = build_router(state);
     let server = tokio::spawn(async move {

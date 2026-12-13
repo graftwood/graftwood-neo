@@ -3,8 +3,12 @@
 //! Includes `InMemoryMetaStore` (tests/sim) and `SqliteMetaStore` (zero-config dev).
 //! Phase 2 adds Postgres/KV backends.
 
+#[cfg(feature = "postgres")]
+pub mod postgres;
 pub mod sqlite;
 
+#[cfg(feature = "postgres")]
+pub use postgres::PostgresMetaStore;
 pub use sqlite::SqliteMetaStore;
 
 use std::collections::HashMap;
@@ -206,6 +210,28 @@ impl MetaStore for InMemoryMetaStore {
             .filter(|c| c.end_seq > after_seq && c.start_seq <= up_to_seq)
             .cloned()
             .collect())
+    }
+
+    fn delete_cover(
+        &self,
+        repo_id: &RepoId,
+        ref_name: &RefName,
+        level: u8,
+        start_seq: VersionSeq,
+        end_seq: VersionSeq,
+    ) -> Result<bool> {
+        let mut map = self
+            .refs
+            .write()
+            .map_err(|e| GwError::Storage(format!("lock poisoned: {e}")))?;
+        let Some(state) = map.get_mut(&(repo_id.clone(), ref_name.clone())) else {
+            return Ok(false);
+        };
+        let before = state.covers.len();
+        state
+            .covers
+            .retain(|c| !(c.level == level && c.start_seq == start_seq && c.end_seq == end_seq));
+        Ok(state.covers.len() < before)
     }
 }
 

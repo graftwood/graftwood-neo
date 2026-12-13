@@ -445,4 +445,32 @@ impl MetaStore for SqliteMetaStore {
         }
         Ok(out)
     }
+
+    fn delete_cover(
+        &self,
+        repo_id: &RepoId,
+        ref_name: &RefName,
+        level: u8,
+        start_seq: VersionSeq,
+        end_seq: VersionSeq,
+    ) -> Result<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| GwError::Storage(format!("mutex poisoned: {e}")))?;
+        let affected = conn
+            .execute(
+                "DELETE FROM covers
+                 WHERE repo_id = ?1 AND ref_name = ?2 AND level = ?3 AND start_seq = ?4 AND end_seq = ?5",
+                params![
+                    repo_id.0,
+                    ref_name.as_str(),
+                    level as i64,
+                    start_seq as i64,
+                    end_seq as i64
+                ],
+            )
+            .map_err(sql_err)?;
+        Ok(affected > 0)
+    }
 }

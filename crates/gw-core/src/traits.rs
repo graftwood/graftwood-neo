@@ -55,6 +55,16 @@ pub trait MetaStore: Send + Sync {
         after_seq: VersionSeq,
         up_to_seq: VersionSeq,
     ) -> Result<Vec<Cover>>;
+
+    /// Remove a superseded cover record during safe garbage collection.
+    fn delete_cover(
+        &self,
+        repo_id: &RepoId,
+        ref_name: &RefName,
+        level: u8,
+        start_seq: VersionSeq,
+        end_seq: VersionSeq,
+    ) -> Result<bool>;
 }
 
 /// Content-addressed immutable blob store for L0 and compacted cover packfiles.
@@ -67,6 +77,13 @@ pub trait BlobStore: Send + Sync {
 
     /// Check whether a packfile exists without transferring its bytes.
     fn exists(&self, pack_id: &PackId) -> Result<bool>;
+
+    /// Delete an unreferenced packfile during safe garbage collection.
+    /// Returns `true` if the pack existed and was deleted.
+    fn delete_pack(&self, pack_id: &PackId) -> Result<bool>;
+
+    /// List all stored packfile IDs (used by GC to detect orphaned packs from crashed pushes).
+    fn list_pack_ids(&self) -> Result<Vec<PackId>>;
 }
 
 /// Scion-inspired async derived data worker (commit-graph, changed-path bloom filters, etc.).
