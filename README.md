@@ -159,3 +159,42 @@ curl -fsS -X POST http://127.0.0.1:8080/api/v1/repos/demo/commits \
 # Inspect Prometheus metrics
 curl -fsS http://127.0.0.1:8080/metrics
 ```
+
+## Using with `git worktree` (Multi-Agent Runners)
+
+Multi-agent runners (Claude Code, Codex, Cursor) commonly use `git worktree` to isolate parallel coding tasks locally. Graftwood Neo removes the four main bottlenecks that hit `git worktree` at agent scale:
+
+```mermaid
+flowchart LR
+    subgraph Host["Agent Host / CI Runner"]
+        WT1["Worktree 1 (Build & Test)"]
+        WT2["Worktree 2..N (Build & Test)"]
+        RO["Read-Only / Light Agents"]
+        Proxy["graftwood-cache (node-proxy)"]
+        WT1 -->|"Shared .git (--filter=blob:none)"| Proxy
+        WT2 -->|"Shared .git (--filter=blob:none)"| Proxy
+    end
+
+    subgraph GW["Graftwood Neo (graftwood-server)"]
+        GitV2["Git v2 (packfile-uri + O(1) Per-Ref CAS)"]
+        AgentAPI["Zero-Checkout API & POST /merge"]
+        Sync["gw-sync (Inbound Webhook / Outbound PRs)"]
+    end
+
+    subgraph Upstream["Upstream GitHub Repo"]
+        GH["github.com/org/repo"]
+    end
+
+    Proxy -->|"Immutable L1..L4 Covers"| GitV2
+    WT1 -->|"Parallel push agent/*"| GitV2
+    WT2 -->|"Parallel push agent/*"| GitV2
+    WT1 -->|"POST /merge"| AgentAPI
+    RO -->|"GET /blob, /diff & POST /commits"| AgentAPI
+    GH -->|"Signed push webhook (main)"| Sync
+    Sync -->|"Push finalized pr/* branches"| GH
+```
+
+1. **Faster Worktree Creation & Smaller Disk Footprint:** Backing the parent repository with `--filter=blob:none --sparse` and `packfile-uri` (optionally via `graftwood-cache --mode node-proxy`) means each worktree only fetches blobs for its sparse paths while sharing immutable `L1..L4` covers across the host.
+2. **Zero Push Contention Across Parallel Worktrees:** Per-ref causal consistency lets 20–50+ parallel worktrees push their respective `agent/*` branches simultaneously at $O(1)$ server latency (`~0.69ms` p50) without hitting global repository locks or GitHub rate limits—while `gw-sync` pushes only finalized `pr/*` branches upstream.
+3. **No Local Rebase Retry Loops:** Instead of every worktree looping on `git fetch → git rebase origin/main → git push` as `main` moves, push once and call `POST /api/v1/repos/{repo}/merge` for millisecond server-side 3-way tree merges with automatic CAS retry.
+4. **Skip Worktrees When No Local Build Is Needed:** Keep `git worktree` for agents that must compile and run tests locally (`cargo test`, `pytest`, `npm test`), and use the Zero-Checkout APIs (`GET /tree`, `GET /blob`, `GET /diff`, `POST /commits`) for read-only reviewers, planners, and lightweight edits.
