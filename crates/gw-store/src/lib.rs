@@ -1,7 +1,13 @@
 //! Immutable content-addressed packfile blob store implementations.
 //!
-//! Includes `InMemoryBlobStore` (tests/sim) and `LocalFsBlobStore` (single-node dev).
-//! Phase 2 adds S3/GCS backends via `object_store`.
+//! Includes `InMemoryBlobStore` (tests/sim), `LocalFsBlobStore` (single-node dev),
+//! and optional `S3BlobStore` (`--features s3`) via `object_store`.
+
+#[cfg(feature = "s3")]
+pub mod s3;
+
+#[cfg(feature = "s3")]
+pub use s3::{S3BlobStore, S3Config};
 
 use std::collections::HashMap;
 use std::fs;
@@ -47,6 +53,22 @@ impl BlobStore for InMemoryBlobStore {
             .read()
             .map_err(|e| GwError::Storage(format!("lock poisoned: {e}")))?;
         Ok(map.contains_key(pack_id))
+    }
+
+    fn delete_pack(&self, pack_id: &PackId) -> Result<bool> {
+        let mut map = self
+            .blobs
+            .write()
+            .map_err(|e| GwError::Storage(format!("lock poisoned: {e}")))?;
+        Ok(map.remove(pack_id).is_some())
+    }
+
+    fn list_pack_ids(&self) -> Result<Vec<PackId>> {
+        let map = self
+            .blobs
+            .read()
+            .map_err(|e| GwError::Storage(format!("lock poisoned: {e}")))?;
+        Ok(map.keys().cloned().collect())
     }
 }
 
@@ -100,6 +122,40 @@ impl BlobStore for LocalFsBlobStore {
     fn exists(&self, pack_id: &PackId) -> Result<bool> {
         Ok(self.pack_path(pack_id).exists())
     }
+
+    fn delete_pack(&self, pack_id: &PackId) -> Result<bool> {
+        let path = self.pack_path(pack_id);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(GwError::Storage(e.to_string())),
+        }
+    }
+
+    fn list_pack_ids(&self) -> Result<Vec<PackId>> {
+        let mut ids = Vec::new();
+        collect_pack_ids(&self.root, &mut ids)?;
+        Ok(ids)
+    }
+}
+
+fn collect_pack_ids(dir: &Path, out: &mut Vec<PackId>) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir).map_err(|e| GwError::Storage(e.to_string()))? {
+        let entry = entry.map_err(|e| GwError::Storage(e.to_string()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_pack_ids(&path, out)?;
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && let Some(hex) = name.strip_suffix(".pack")
+            && let Ok(id) = PackId::from_hex(hex)
+        {
+            out.push(id);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

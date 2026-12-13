@@ -12,6 +12,7 @@ path = "src/main.rs"
 axum.workspace = true
 clap.workspace = true
 flate2.workspace = true
+gw-cache.workspace = true
 gw-compactor.workspace = true
 gw-core.workspace = true
 gw-derived.workspace = true

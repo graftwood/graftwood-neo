@@ -142,7 +142,10 @@ pub fn run_simulation(seed: u64, branches: usize, ops: usize) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
+    use gw_compactor::{GcPolicy, collect_garbage};
     use gw_core::GwError;
 
     #[test]
@@ -201,5 +204,113 @@ mod tests {
             .unwrap();
         assert_eq!(feat_v1.seq, 1);
         assert_eq!(v1.seq, 1);
+    }
+
+    #[test]
+    fn chaos_simulation_with_crashed_pushes_multilevel_compaction_and_safe_gc() {
+        let mut rng = SimRng::new(0x5EED_CAFE);
+        let meta = InMemoryMetaStore::new();
+        let blobs = InMemoryBlobStore::new();
+        let policy = CompactionPolicy {
+            fanout: 4,
+            max_level: 3, // L1=4, L2=16, L3=64
+        };
+        let repo = RepoId::new("chaos-repo");
+        let main = RefName::new("refs/heads/main").unwrap();
+        let mut next_id = 1u64;
+        let mut orphans_injected = 0usize;
+
+        for step in 0..80 {
+            // ~14% chance of a crashed push leaving an orphaned packfile in BlobStore.
+            if rng.gen_range(7) == 0 {
+                let orphan_id = synth_pack_id(next_id);
+                next_id += 1;
+                blobs.put_pack(&orphan_id, b"ORPHAN-PACK").unwrap();
+                orphans_injected += 1;
+                continue;
+            }
+
+            let latest = meta.get_latest_ref(&repo, &main).unwrap();
+            let prev_oid = latest.as_ref().map(|v| v.tip_oid.clone());
+            let pack_id = synth_pack_id(next_id);
+            let tip_oid = synth_oid(next_id);
+            next_id += 1;
+
+            blobs.put_pack(&pack_id, b"SIM-L0").unwrap();
+            let committed = meta
+                .append_ref_version(
+                    &repo,
+                    &main,
+                    prev_oid.as_ref(),
+                    tip_oid,
+                    pack_id,
+                    6,
+                    1,
+                    vec![],
+                )
+                .unwrap();
+
+            // Run multi-level cover compaction.
+            let existing = meta
+                .list_covers_in_range(&repo, &main, 0, committed.seq)
+                .unwrap();
+            for job in policy.find_missing_covers(committed.seq, &existing) {
+                let cid = synth_pack_id(next_id);
+                next_id += 1;
+                blobs.put_pack(&cid, b"SIM-COVER").unwrap();
+                meta.put_cover(Cover {
+                    repo_id: repo.clone(),
+                    ref_name: main.clone(),
+                    level: job.target_level,
+                    start_seq: job.start_seq,
+                    end_seq: job.end_seq,
+                    pack_id: cid,
+                    byte_size: 9,
+                    object_count: job.end_seq - job.start_seq + 1,
+                })
+                .unwrap();
+            }
+
+            // Periodically run safe GC with an active fetch lease protecting one live pack.
+            if step % 10 == 9 {
+                let pinned_pack = committed.pack_id.clone();
+                let mut active = HashSet::new();
+                active.insert(pinned_pack.clone());
+                let gc_policy = GcPolicy {
+                    retain_recent_versions: 4,
+                    active_fetch_packs: active,
+                };
+                let _report = collect_garbage(&meta, &blobs, &repo, &gc_policy).unwrap();
+
+                // Invariant: pinned pack must survive GC.
+                assert!(blobs.exists(&pinned_pack).unwrap());
+
+                // Invariant: full range fetch (0..committed.seq) must still resolve with zero gaps
+                // and every planned pack must exist in BlobStore!
+                let plan =
+                    plan_fetch_uris(&meta, "https://cache.local", &repo, &main, 0, committed.seq)
+                        .unwrap();
+                assert!(!plan.uris.is_empty());
+                for entry in &plan.uris {
+                    assert!(
+                        blobs.exists(&entry.pack_id).unwrap(),
+                        "GC deleted live pack {}",
+                        entry.pack_id
+                    );
+                }
+            }
+        }
+
+        // Verify logarithmic fetch-plan bound: >60 versions should plan in <= 8 packs!
+        let latest = meta.get_latest_ref(&repo, &main).unwrap().unwrap();
+        let full_plan =
+            plan_fetch_uris(&meta, "https://cache.local", &repo, &main, 0, latest.seq).unwrap();
+        assert!(
+            full_plan.uris.len() <= 8,
+            "expected O(log Delta) packs for {} versions, got {}",
+            latest.seq,
+            full_plan.uris.len()
+        );
+        assert!(orphans_injected > 0);
     }
 }

@@ -65,19 +65,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .cache_base_url
         .unwrap_or_else(|| format!("http://{}", args.listen));
 
-    let state = Arc::new(AppState {
+    let state = Arc::new(AppState::with_default_cache(
         meta,
         blobs,
-        git_config: GitConfig {
+        GitConfig {
             cache_base_url,
             trunk_ref: "refs/heads/main".to_string(),
             trunk_only_advertisement: args.trunk_only,
         },
-        compaction_policy: CompactionPolicy::default(),
-        enable_compactor: args.enable_compactor,
-        derived: Arc::new(DerivedRegistry::new()),
-        metrics_handle: Some(metrics_handle),
-    });
+        CompactionPolicy::default(),
+        args.enable_compactor,
+        Arc::new(DerivedRegistry::new()),
+        Some(metrics_handle),
+    ));
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(args.listen).await?;

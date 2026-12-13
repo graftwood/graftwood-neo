@@ -1,0 +1,61 @@
+{
+  "title": "Graftwood Neo — Agent-Scale VCS Overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Push Latency (p50 / p95 / p99 ms)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "gw_push_duration_ms{quantile=\"0.5\"}", "legendFormat": "p50" },
+        { "expr": "gw_push_duration_ms{quantile=\"0.95\"}", "legendFormat": "p95" },
+        { "expr": "gw_push_duration_ms{quantile=\"0.99\"}", "legendFormat": "p99" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Express Cache Hit Ratio (%)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "100 * rate(gw_cache_hits_total[1m]) / clamp_min(rate(gw_cache_hits_total[1m]) + rate(gw_cache_misses_total[1m]), 1)",
+          "legendFormat": "Hit Ratio %"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Singleflight Coalesced Misses & Circuit Breaker",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "rate(gw_cache_singleflight_coalesced_total[1m])", "legendFormat": "Coalesced/s" },
+        { "expr": "gw_cache_circuit_breaker_open", "legendFormat": "Circuit Open (0/1)" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Fetch Plan Amplification (Packs per Fetch) & Compactions",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "gw_fetch_plan_pack_count", "legendFormat": "Planned Packs" },
+        { "expr": "rate(gw_compactions_total[5m])", "legendFormat": "Compactions/s" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Packfile Throughput (Bytes In / Out)",
+      "gridPos": { "x": 0, "y": 16, "w": 24, "h": 8 },
+      "targets": [
+        { "expr": "rate(gw_pack_bytes_in_total[1m])", "legendFormat": "Push Bytes/s" },
+        { "expr": "rate(gw_pack_bytes_out_total[1m])", "legendFormat": "Fetch Bytes/s" }
+      ]
+    }
+  ]
+}

@@ -4,5 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+s3 = ["dep:object_store", "dep:tokio"]
+
 [dependencies]
 gw-core.workspace = true
+object_store = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }

@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use flate2::read::GzDecoder;
+use gw_cache::{CacheError, CachePolicy, ExpressCache};
 use gw_compactor::{CompactionPolicy, compact_ref_once};
 use gw_core::{BlobStore, MetaStore, PackId, RepoId};
 use gw_derived::DerivedRegistry;
@@ -25,11 +26,39 @@ use metrics_exporter_prometheus::PrometheusHandle;
 pub struct AppState {
     pub meta: Arc<dyn MetaStore>,
     pub blobs: Arc<dyn BlobStore>,
+    pub pack_cache: Arc<ExpressCache>,
     pub git_config: GitConfig,
     pub compaction_policy: CompactionPolicy,
     pub enable_compactor: bool,
     pub derived: Arc<DerivedRegistry>,
     pub metrics_handle: Option<PrometheusHandle>,
+}
+
+impl AppState {
+    pub fn with_default_cache(
+        meta: Arc<dyn MetaStore>,
+        blobs: Arc<dyn BlobStore>,
+        git_config: GitConfig,
+        compaction_policy: CompactionPolicy,
+        enable_compactor: bool,
+        derived: Arc<DerivedRegistry>,
+        metrics_handle: Option<PrometheusHandle>,
+    ) -> Self {
+        let pack_cache = Arc::new(ExpressCache::new(
+            Arc::clone(&blobs),
+            CachePolicy::default(),
+        ));
+        Self {
+            meta,
+            blobs,
+            pack_cache,
+            git_config,
+            compaction_policy,
+            enable_compactor,
+            derived,
+            metrics_handle,
+        }
+    }
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -262,7 +291,7 @@ async fn serve_pack(
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
 
-    match state.blobs.get_pack(&pack_id) {
+    match state.pack_cache.get_pack(&pack_id).await {
         Ok(bytes) => {
             histogram!("gw_pack_serve_duration_ms").record(start.elapsed().as_secs_f64() * 1000.0);
             counter!("gw_pack_bytes_out_total").increment(bytes.len() as u64);
@@ -284,10 +313,23 @@ async fn serve_pack(
                             .unwrap_or_else(|_| HeaderValue::from_static("\"pack\"")),
                     ),
                 ],
-                bytes,
+                bytes.as_ref().clone(),
             )
                 .into_response()
         }
-        Err(_) => (StatusCode::NOT_FOUND, "packfile not found\n").into_response(),
+        Err(CacheError::NotFound(_)) => {
+            (StatusCode::NOT_FOUND, "packfile not found\n").into_response()
+        }
+        Err(CacheError::CircuitOpen { retry_after_secs }) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(
+                header::RETRY_AFTER,
+                HeaderValue::from_str(&retry_after_secs.to_string())
+                    .unwrap_or_else(|_| HeaderValue::from_static("2")),
+            )],
+            "pack cache isolated: retry later\n",
+        )
+            .into_response(),
+        Err(CacheError::Origin(msg)) => (StatusCode::BAD_GATEWAY, msg).into_response(),
     }
 }

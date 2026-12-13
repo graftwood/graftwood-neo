@@ -59,19 +59,19 @@ async fn e2e_git_push_compact_and_packfile_uri_clone() {
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
-    let state = Arc::new(AppState {
-        meta: meta.clone(),
-        blobs: blobs.clone(),
-        git_config: GitConfig {
+    let state = Arc::new(AppState::with_default_cache(
+        meta.clone(),
+        blobs.clone(),
+        GitConfig {
             cache_base_url: base_url.clone(),
             trunk_ref: "refs/heads/main".to_string(),
             trunk_only_advertisement: false,
         },
-        compaction_policy: CompactionPolicy::default(), // fanout = 4 => L1 at seq 4
-        enable_compactor: true,
-        derived: Arc::new(DerivedRegistry::new()),
-        metrics_handle: None,
-    });
+        CompactionPolicy::default(), // fanout = 4 => L1 at seq 4
+        true,
+        Arc::new(DerivedRegistry::new()),
+        None,
+    ));
 
     let app = build_router(state);
     let server_handle = tokio::spawn(async move {
