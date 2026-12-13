@@ -7,7 +7,7 @@ pub mod bloom;
 pub mod index;
 
 pub use bloom::ChangedPathBloom;
-pub use index::{CommitNode, DerivedIndex, DiffKind, FileDiff, TreeEntryInfo};
+pub use index::{CommitNode, DerivedIndex, DiffKind, FileDiff, TreeEntryInfo, merge_file_maps};
 
 use std::sync::Arc;
 
@@ -72,5 +72,34 @@ mod tests {
         };
         reg.notify(&rv).unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn three_way_merge_handles_non_overlapping_and_detects_conflicts() {
+        use std::collections::BTreeMap;
+
+        let oid = |n: u64| Oid::from_hex(format!("{n:040x}")).unwrap();
+        let mut base = BTreeMap::new();
+        base.insert("a.rs".into(), oid(1));
+        base.insert("b.rs".into(), oid(2));
+
+        let mut ours = base.clone();
+        ours.insert("a.rs".into(), oid(10)); // ours modified a.rs
+        ours.insert("c.rs".into(), oid(30)); // ours added c.rs
+
+        let mut theirs = base.clone();
+        theirs.insert("b.rs".into(), oid(20)); // theirs modified b.rs
+        theirs.insert("d.rs".into(), oid(40)); // theirs added d.rs
+
+        let merged = merge_file_maps(&base, &ours, &theirs).unwrap();
+        assert_eq!(merged.get("a.rs"), Some(&oid(10)));
+        assert_eq!(merged.get("b.rs"), Some(&oid(20)));
+        assert_eq!(merged.get("c.rs"), Some(&oid(30)));
+        assert_eq!(merged.get("d.rs"), Some(&oid(40)));
+
+        // Conflicting edit on a.rs
+        theirs.insert("a.rs".into(), oid(99));
+        let conflicts = merge_file_maps(&base, &ours, &theirs).unwrap_err();
+        assert_eq!(conflicts, vec!["a.rs".to_string()]);
     }
 }

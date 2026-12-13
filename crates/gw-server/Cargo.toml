@@ -18,6 +18,7 @@ gw-core.workspace = true
 gw-derived.workspace = true
 gw-git.workspace = true
 gw-meta.workspace = true
+gw-pack.workspace = true
 gw-store.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true

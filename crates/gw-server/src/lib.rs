@@ -1,5 +1,7 @@
 //! Graftwood Neo HTTP/Git Protocol v2 server library.
 
+pub mod mutations;
+
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
@@ -84,6 +86,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/repos/{repo}/merge-base/{a}/{b}",
             get(agent_merge_base),
         )
+        // Phase 4: Server-side mutations & agent merge queue
+        .route(
+            "/api/v1/repos/{repo}/commits",
+            post(mutations::agent_create_commit),
+        )
+        .route("/api/v1/repos/{repo}/merge", post(mutations::agent_merge))
         // Git Smart HTTP Protocol v2 & receive-pack
         .route("/{repo}/info/refs", get(info_refs))
         .route("/{repo}/git-upload-pack", post(upload_pack))
@@ -114,7 +122,7 @@ async fn metrics_handler(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-fn normalize_repo_id(raw: &str) -> RepoId {
+pub(crate) fn normalize_repo_id(raw: &str) -> RepoId {
     RepoId::new(raw.strip_suffix(".git").unwrap_or(raw))
 }
 
@@ -356,7 +364,11 @@ async fn serve_pack(
 }
 
 /// Resolves a revision string (either a 40/64-char hex OID or a branch name like `main`).
-fn resolve_rev_oid(state: &AppState, repo_id: &RepoId, rev: &str) -> Result<Oid, String> {
+pub(crate) fn resolve_rev_oid(
+    state: &AppState,
+    repo_id: &RepoId,
+    rev: &str,
+) -> Result<Oid, String> {
     if let Ok(oid) = Oid::from_hex(rev) {
         return Ok(oid);
     }

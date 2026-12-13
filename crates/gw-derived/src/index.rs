@@ -303,6 +303,66 @@ impl DerivedIndex {
         diffs.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(diffs)
     }
+
+    /// Returns a flat `path -> blob_oid` snapshot for an indexed commit.
+    pub fn flatten_commit_files(&self, commit_oid: &Oid) -> Result<BTreeMap<String, Oid>> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|e| GwError::Storage(format!("lock poisoned: {e}")))?;
+        let commit = guard
+            .commits
+            .get(commit_oid)
+            .ok_or_else(|| GwError::Storage(format!("commit not indexed: {commit_oid}")))?;
+        flatten_tree_map(&guard.objects, &commit.tree, "")
+    }
+}
+
+/// 3-way file-level tree merge (`base`, `ours`, `theirs`).
+///
+/// Returns `Ok(merged_map)` when all paths merge cleanly, or `Err(conflict_paths)` listing
+/// every conflicting file path in deterministic sorted order.
+pub fn merge_file_maps(
+    base: &BTreeMap<String, Oid>,
+    ours: &BTreeMap<String, Oid>,
+    theirs: &BTreeMap<String, Oid>,
+) -> std::result::Result<BTreeMap<String, Oid>, Vec<String>> {
+    let mut all_paths: HashSet<&String> = HashSet::new();
+    all_paths.extend(base.keys());
+    all_paths.extend(ours.keys());
+    all_paths.extend(theirs.keys());
+
+    let mut merged = BTreeMap::new();
+    let mut conflicts = Vec::new();
+
+    for path in all_paths {
+        let b = base.get(path);
+        let o = ours.get(path);
+        let t = theirs.get(path);
+
+        if o == t {
+            if let Some(oid) = o {
+                merged.insert(path.clone(), oid.clone());
+            }
+        } else if o == b {
+            if let Some(oid) = t {
+                merged.insert(path.clone(), oid.clone());
+            }
+        } else if t == b {
+            if let Some(oid) = o {
+                merged.insert(path.clone(), oid.clone());
+            }
+        } else {
+            conflicts.push(path.clone());
+        }
+    }
+
+    if conflicts.is_empty() {
+        Ok(merged)
+    } else {
+        conflicts.sort();
+        Err(conflicts)
+    }
 }
 
 impl DerivedWorker for DerivedIndex {

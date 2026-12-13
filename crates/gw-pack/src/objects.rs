@@ -1,6 +1,11 @@
-//! Git commit and tree binary parsers for derived indexing and zero-checkout APIs.
+//! Git commit and tree binary parsers and serializers for derived indexing,
+//! zero-checkout APIs, and server-side packfile synthesis.
+
+use std::collections::BTreeMap;
 
 use gw_core::{GwError, Oid, Result};
+
+use crate::{ObjectKind, git_object_oid};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedCommit {
@@ -86,6 +91,131 @@ pub fn parse_tree(data: &[u8]) -> Result<Vec<TreeEntry>> {
     Ok(entries)
 }
 
+/// Serializes `entries` into canonical Git binary tree format.
+///
+/// Git sorts tree entries lexicographically by name, treating directory entries as if they
+/// had a trailing `/` (required for `git fsck` strict tree-order validation).
+pub fn serialize_tree(entries: &[TreeEntry]) -> Result<Vec<u8>> {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by_key(git_tree_sort_key);
+
+    let mut out = Vec::new();
+    for entry in &sorted {
+        // Git canonical tree mode for directories is "40000" (no leading zero).
+        let mode = if entry.is_dir {
+            "40000"
+        } else {
+            entry.mode.as_str()
+        };
+        out.extend_from_slice(mode.as_bytes());
+        out.push(b' ');
+        out.extend_from_slice(entry.name.as_bytes());
+        out.push(0);
+        let raw_oid = hex::decode(entry.oid.as_str())
+            .map_err(|e| GwError::Storage(format!("invalid hex oid in tree: {e}")))?;
+        if raw_oid.len() != 20 {
+            return Err(GwError::Storage(
+                "serialize_tree requires 20-byte SHA-1 OIDs".into(),
+            ));
+        }
+        out.extend_from_slice(&raw_oid);
+    }
+    Ok(out)
+}
+
+fn git_tree_sort_key(e: &TreeEntry) -> Vec<u8> {
+    let mut key = e.name.as_bytes().to_vec();
+    if e.is_dir {
+        key.push(b'/');
+    }
+    key
+}
+
+/// Serializes a Git commit object payload.
+pub fn serialize_commit(
+    tree: &Oid,
+    parents: &[Oid],
+    author_name: &str,
+    author_email: &str,
+    unix_timestamp: u64,
+    message: &str,
+) -> Vec<u8> {
+    let mut out = String::new();
+    out.push_str(&format!("tree {tree}\n"));
+    for p in parents {
+        out.push_str(&format!("parent {p}\n"));
+    }
+    out.push_str(&format!(
+        "author {author_name} <{author_email}> {unix_timestamp} +0000\n"
+    ));
+    out.push_str(&format!(
+        "committer {author_name} <{author_email}> {unix_timestamp} +0000\n"
+    ));
+    out.push('\n');
+    out.push_str(message);
+    if !message.ends_with('\n') {
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+/// `(root_tree_oid, all_tree_objects)` produced by `build_tree_hierarchy`.
+pub type TreeHierarchy = (Oid, Vec<(ObjectKind, Vec<u8>)>);
+
+/// Builds a complete nested Git tree hierarchy from a flat `path -> blob_oid` map.
+/// Returns `(root_tree_oid, all_tree_objects)` ready to pack into an `L0` packfile.
+pub fn build_tree_hierarchy(files: &BTreeMap<String, Oid>) -> Result<TreeHierarchy> {
+    #[derive(Default)]
+    struct DirNode {
+        files: BTreeMap<String, Oid>,
+        dirs: BTreeMap<String, DirNode>,
+    }
+
+    let mut root = DirNode::default();
+    for (path, oid) in files {
+        let trimmed = path.trim_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let segments: Vec<&str> = trimmed.split('/').collect();
+        let mut node = &mut root;
+        for &dir_seg in &segments[..segments.len() - 1] {
+            node = node.dirs.entry(dir_seg.to_string()).or_default();
+        }
+        node.files
+            .insert(segments[segments.len() - 1].to_string(), oid.clone());
+    }
+
+    fn emit_dir(node: &DirNode, out_objs: &mut Vec<(ObjectKind, Vec<u8>)>) -> Result<Oid> {
+        let mut entries = Vec::with_capacity(node.files.len() + node.dirs.len());
+        for (name, oid) in &node.files {
+            entries.push(TreeEntry {
+                mode: "100644".to_string(),
+                name: name.clone(),
+                oid: oid.clone(),
+                is_dir: false,
+            });
+        }
+        for (name, sub) in &node.dirs {
+            let sub_oid = emit_dir(sub, out_objs)?;
+            entries.push(TreeEntry {
+                mode: "40000".to_string(),
+                name: name.clone(),
+                oid: sub_oid,
+                is_dir: true,
+            });
+        }
+        let raw = serialize_tree(&entries)?;
+        let oid = git_object_oid(ObjectKind::Tree, &raw);
+        out_objs.push((ObjectKind::Tree, raw));
+        Ok(oid)
+    }
+
+    let mut tree_objs = Vec::new();
+    let root_oid = emit_dir(&root, &mut tree_objs)?;
+    Ok((root_oid, tree_objs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +247,23 @@ mod tests {
         assert!(!entries[0].is_dir);
         assert_eq!(entries[1].name, "src");
         assert!(entries[1].is_dir);
+    }
+
+    #[test]
+    fn serializes_nested_tree_hierarchy_with_canonical_git_order() {
+        let mut files = BTreeMap::new();
+        let b1 = git_object_oid(ObjectKind::Blob, b"a");
+        let b2 = git_object_oid(ObjectKind::Blob, b"b");
+        files.insert("foo-bar".to_string(), b1);
+        files.insert("foo/nested.rs".to_string(), b2);
+
+        let (root_oid, tree_objs) = build_tree_hierarchy(&files).unwrap();
+        assert_eq!(tree_objs.len(), 2); // `foo` + root
+        let root_raw = &tree_objs.last().unwrap().1;
+        assert_eq!(git_object_oid(ObjectKind::Tree, root_raw), root_oid);
+        let parsed = parse_tree(root_raw).unwrap();
+        // Canonical Git sort: "foo-bar" ('-') MUST precede "foo/" ('/')!
+        assert_eq!(parsed[0].name, "foo-bar");
+        assert_eq!(parsed[1].name, "foo");
     }
 }
