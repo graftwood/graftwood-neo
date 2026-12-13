@@ -1,5 +1,11 @@
 # Graftwood Neo
 
+[![CI](https://github.com/graftwood/graftwood-neo/actions/workflows/ci.yml/badge.svg)](https://github.com/graftwood/graftwood-neo/actions/workflows/ci.yml)
+[![Release](https://github.com/graftwood/graftwood-neo/actions/workflows/release.yml/badge.svg)](https://github.com/graftwood/graftwood-neo/actions/workflows/release.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/graftwood/graftwood-neo)](https://github.com/graftwood/graftwood-neo/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/graftwood/graftwood-neo/blob/master/Cargo.toml)
+[![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org/)
+
 An open-source, agent-scale, Git-compatible version control backend in Rust—modeled on **OpenAI Pando** with operational lessons from **Anthropic Scion**.
 
 ## Status
@@ -28,35 +34,127 @@ Run `cargo run --release -p gw-server --example bench_phase1`:
 
 ## Documentation
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System design, data model, consistency invariants, and crate layout.
-- [docs/ROADMAP.md](docs/ROADMAP.md) — Detailed task breakdown, metrics targets, and exit gates for Phases 1–4.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Detailed task breakdown, metrics targets, and exit gates for Phases 1–5.
 - [specs/CausalRefStore.tla](specs/CausalRefStore.tla) — TLA+ formal specification of causal consistency, compaction, and safe GC.
 - [docs/dashboards/graftwood-overview.json](docs/dashboards/graftwood-overview.json) — Grafana dashboard for Prometheus `/metrics`.
 
-## Quick Start
+## Installation
 
-### Install the Agent Skill (`npx skills`)
-Give AI coding agents (Claude Code, Codex, Antigravity, Cursor, etc.) built-in knowledge of Graftwood Neo's Zero-Checkout APIs, partial clones, and server-side merge queue:
+### 1. Pre-Built Binaries (GitHub Releases)
+
+Download the archive for your platform from [GitHub Releases](https://github.com/graftwood/graftwood-neo/releases) (contains both `graftwood-server` and `graftwood-cache`):
+
+| Platform | Target Triple |
+| :--- | :--- |
+| macOS (Apple Silicon) | `aarch64-apple-darwin` |
+| macOS (Intel) | `x86_64-apple-darwin` |
+| Linux (x86_64) | `x86_64-unknown-linux-gnu` |
+| Linux (ARM64) | `aarch64-unknown-linux-gnu` |
+
+```bash
+VERSION=v0.1.0
+TARGET=aarch64-apple-darwin   # replace with your target triple from the table above
+
+curl -fSLO "https://github.com/graftwood/graftwood-neo/releases/download/${VERSION}/graftwood-neo-${VERSION}-${TARGET}.tar.gz"
+curl -fSLO "https://github.com/graftwood/graftwood-neo/releases/download/${VERSION}/SHA256SUMS.txt"
+
+# Verify checksum
+grep "graftwood-neo-${VERSION}-${TARGET}.tar.gz" SHA256SUMS.txt | shasum -a 256 -c -
+
+# Extract and install to /usr/local/bin
+tar -xzf "graftwood-neo-${VERSION}-${TARGET}.tar.gz"
+sudo mv "graftwood-neo-${VERSION}-${TARGET}"/graftwood-{server,cache} /usr/local/bin/
+```
+
+### 2. Cargo Binstall
+
+If you have [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall) installed:
+
+```bash
+cargo binstall gw-server gw-cache
+```
+
+### 3. Docker (GHCR)
+
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GitHub Container Registry:
+
+```bash
+# Run graftwood-server with persistent SQLite + Local FS storage
+docker run -d --name graftwood-server \
+  -p 8080:8080 \
+  -v graftwood-data:/var/lib/graftwood \
+  ghcr.io/graftwood/graftwood-neo:latest
+
+# Optional: run a standalone Express / node-proxy packfile cache
+docker run -d --name graftwood-cache \
+  -p 8081:8081 \
+  -v graftwood-data:/var/lib/graftwood:ro \
+  --entrypoint graftwood-cache \
+  ghcr.io/graftwood/graftwood-neo:latest \
+  --mode node-proxy --listen 0.0.0.0:8081 --origin-dir /var/lib/graftwood/packs
+```
+
+### 4. Build from Source
+
+**Prerequisites:** Rust toolchain supporting Rust 2024 edition (`rustup update stable`) and `git >= 2.38` (for `packfile-uri` and partial-clone support).
+
+```bash
+git clone https://github.com/graftwood/graftwood-neo.git
+cd graftwood-neo
+
+# Build release binaries (SQLite + Local FS)
+cargo build --release -p gw-server -p gw-cache
+
+# Optional: enable PostgreSQL and/or S3 (object_store) production storage backends
+cargo build --release --all-features -p gw-server -p gw-cache
+
+# Run the full test suite (unit, SQLite conformance, chaos simulation, and real git E2E tests)
+cargo test --workspace --all-targets
+```
+
+### 5. Install the Agent Skill (`npx skills`)
+
+Give AI coding agents (Claude Code, Codex, Antigravity, Cursor, etc.) built-in instructions for Graftwood Neo's Zero-Checkout APIs, partial clones, and server-side merge queue:
 
 ```bash
 npx skills add graftwood/graftwood-neo
 ```
 
-### Install Pre-Built Binaries (GitHub Releases / Docker)
-Download pre-built macOS/Linux archives and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/graftwood/graftwood-neo/releases), install via `cargo-binstall`, or run via Docker:
+## Quick Start
 
+### Start the Server
 ```bash
-docker run -p 8080:8080 -v graftwood-data:/var/lib/graftwood ghcr.io/graftwood/graftwood-neo:latest
+graftwood-server --listen 127.0.0.1:8080 --data-dir ./graftwood-data
 ```
 
-### Build & Run from Source
-
+### Push & Clone with Stock `git` (`packfile-uri`)
 ```bash
-# Run all unit, conformance, simulation, and real git CLI E2E tests
-cargo test --workspace --all-targets
+# Push an existing repo (or a newly initialized one)
+mkdir demo && cd demo && git init -b main
+echo "hello graftwood" > README.md
+git add . && git commit -m "initial commit"
+git remote add origin http://127.0.0.1:8080/demo.git
+git push origin main
 
-# Start a persistent local Git server with Prometheus metrics at /metrics
-cargo run -p gw-server -- --listen 127.0.0.1:8080 --data-dir ./graftwood-data
+# Clone using Git Protocol v2 + immutable packfile-uri covers
+git -c protocol.version=2 -c fetch.uriprotocols=http,https \
+  clone http://127.0.0.1:8080/demo.git demo-clone
 
-# Run the standalone Express regional packfile cache
-cargo run -p gw-cache -- --listen 127.0.0.1:8081 --origin-dir ./graftwood-data/packs
+# Or sparse partial clone (zero blobs downloaded until checkout)
+git -c protocol.version=2 clone --filter=blob:none --sparse \
+  http://127.0.0.1:8080/demo.git demo-sparse
+```
+
+### Use Zero-Checkout & Server-Side Mutation APIs
+```bash
+# Read a file with zero local clone
+curl -fsS http://127.0.0.1:8080/api/v1/repos/demo/blob/main/README.md
+
+# Commit an edit directly on the server (auto-retries CAS, 100% readable by `git pull`)
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/repos/demo/commits \
+  -H "Content-Type: application/json" \
+  -d '{"ref_name":"refs/heads/main","message":"agent edit","updates":{"agent.txt":"hi\n"}}'
+
+# Inspect Prometheus metrics
+curl -fsS http://127.0.0.1:8080/metrics
 ```
