@@ -518,3 +518,157 @@ async fn e2e_phase4_50_concurrent_agents_server_side_commits_and_merge() {
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+fn http_post_with_sig(url: &str, json_body: &str, sig: &str) -> (u16, String) {
+    let out = Command::new("curl")
+        .args([
+            "-sS",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            &format!("X-Hub-Signature-256: {sig}"),
+            "-d",
+            json_body,
+            "-w",
+            "\n%{http_code}",
+            url,
+        ])
+        .output()
+        .expect("curl webhook POST failed");
+    assert!(out.status.success());
+    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, code_str) = raw.rsplit_once('\n').unwrap_or(("", "0"));
+    (code_str.trim().parse().unwrap_or(0), body.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_phase6_upstream_github_sync_and_webhook() {
+    let root = temp_dir("phase6-sync");
+    let data_dir = root.join("server-data");
+    let upstream_bare = root.join("upstream-github.git");
+    let upstream_work = root.join("upstream-work");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&upstream_bare).unwrap();
+    std::fs::create_dir_all(&upstream_work).unwrap();
+
+    // 1. Create a bare "upstream GitHub" repo and push an initial commit into it.
+    run_git(&upstream_bare, &["init", "--bare", "-b", "main"]);
+    run_git(&upstream_work, &["init", "-b", "main"]);
+    run_git(
+        &upstream_work,
+        &["remote", "add", "origin", upstream_bare.to_str().unwrap()],
+    );
+    std::fs::write(upstream_work.join("upstream.txt"), "from github upstream\n").unwrap();
+    run_git(&upstream_work, &["add", "."]);
+    run_git(&upstream_work, &["commit", "-m", "upstream commit"]);
+    let upstream_sha = run_git(&upstream_work, &["rev-parse", "HEAD"]);
+    run_git(&upstream_work, &["push", "origin", "main"]);
+
+    // 2. Start graftwood-server.
+    let meta = Arc::new(SqliteMetaStore::open(data_dir.join("meta.sqlite3")).unwrap());
+    let blobs = Arc::new(LocalFsBlobStore::new(data_dir.join("packs")).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    let state = Arc::new(AppState::with_default_cache(
+        meta,
+        blobs,
+        GitConfig {
+            cache_base_url: base_url.clone(),
+            trunk_ref: "refs/heads/main".to_string(),
+            trunk_only_advertisement: false,
+        },
+        CompactionPolicy::default(),
+        true,
+        DerivedRegistry::new(),
+        None,
+    ));
+    let server_handle = tokio::spawn(async move {
+        axum::serve(listener, build_router(state)).await.unwrap();
+    });
+
+    // 3. Register the upstream repo in bidirectional mode with a webhook secret.
+    let secret = "gh-webhook-secret-42";
+    let (reg_code, reg_body) = http_post_json(
+        &format!("{base_url}/api/v1/repos/synced/upstream"),
+        &serde_json::json!({
+            "upstream_url": format!("file://{}", upstream_bare.display()),
+            "mode": "bidirectional",
+            "inbound_refs": ["refs/heads/main"],
+            "outbound_prefixes": ["refs/heads/pr/"],
+            "webhook_secret": secret
+        })
+        .to_string(),
+    );
+    assert_eq!(reg_code, 200, "register upstream failed: {reg_body}");
+
+    // 4. Send an invalidly signed GitHub webhook -> must be rejected with 401.
+    let webhook_url = format!("{base_url}/webhooks/github/synced");
+    let webhook_payload = serde_json::json!({
+        "ref": "refs/heads/main",
+        "before": "0000000000000000000000000000000000000000",
+        "after": upstream_sha
+    })
+    .to_string();
+    let (bad_code, _) = http_post_with_sig(&webhook_url, &webhook_payload, "sha256=deadbeef");
+    assert_eq!(bad_code, 401);
+
+    // 5. Send a validly signed GitHub webhook -> inbound syncs `main` into Graftwood Neo!
+    let valid_sig =
+        gw_sync::compute_github_signature(secret.as_bytes(), webhook_payload.as_bytes());
+    let (ok_code, ok_body) = http_post_with_sig(&webhook_url, &webhook_payload, &valid_sig);
+    assert_eq!(ok_code, 200, "signed webhook failed: {ok_body}");
+    assert!(ok_body.contains("\"status\":\"synced\""));
+
+    // Verify the synced commit is immediately readable via Zero-Checkout API.
+    let blob = http_get(&format!(
+        "{base_url}/api/v1/repos/synced/blob/main/upstream.txt"
+    ));
+    assert_eq!(blob, "from github upstream\n");
+
+    // 6. Re-delivering the same webhook hits loop prevention (`skipped_already_synced`).
+    let (dup_code, dup_body) = http_post_with_sig(&webhook_url, &webhook_payload, &valid_sig);
+    assert_eq!(dup_code, 200);
+    assert!(dup_body.contains("skipped_already_synced"));
+
+    // 7. Create a new agent commit on `refs/heads/agent/task-7` and push outbound to `refs/heads/pr/task-7`.
+    let (commit_code, commit_body) = http_post_json(
+        &format!("{base_url}/api/v1/repos/synced/commits"),
+        &serde_json::json!({
+            "ref_name": "refs/heads/agent/task-7",
+            "message": "agent feature ready for GitHub PR",
+            "updates": {
+                "agent_change.rs": "pub fn synced_to_github() -> bool { true }\n"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(commit_code, 200, "agent commit failed: {commit_body}");
+
+    let (push_code, push_body) = http_post_json(
+        &format!("{base_url}/api/v1/repos/synced/sync/push"),
+        &serde_json::json!({
+            "source_ref": "refs/heads/agent/task-7",
+            "target_ref": "refs/heads/pr/task-7"
+        })
+        .to_string(),
+    );
+    assert_eq!(push_code, 200, "outbound sync push failed: {push_body}");
+
+    // 8. Verify the branch landed in the bare upstream repo and passes `git fsck --full`.
+    run_git(&upstream_bare, &["fsck", "--full"]);
+    let upstream_agent_file = run_git(
+        &upstream_bare,
+        &["show", "refs/heads/pr/task-7:agent_change.rs"],
+    );
+    assert_eq!(
+        upstream_agent_file,
+        "pub fn synced_to_github() -> bool { true }"
+    );
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}

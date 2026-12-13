@@ -15,6 +15,7 @@ An open-source, agent-scale, Git-compatible version control backend in Rust—mo
 - **Phase 3 (Scion Agent Layer — Async Derived Data, Commit-Graph `merge-base`, Changed-Path Bloom Filters, Git Partial Clone `--filter=blob:none`, Node-Proxy Cache, Zero-Checkout Read APIs):** Completed
 - **Phase 4 (Server-Side Mutations & Agent Merge Queue — 3-Way Tree Merge, `L0` Packfile Synthesis, `POST /commits` & `POST /merge`):** Completed
 - **Phase 5 (Agent Skills `npx skills` & GitHub Releases — `skills/graftwood-neo`, Cross-Platform Releases, GHCR Docker, `cargo-binstall`):** Completed
+- **Phase 6 (Upstream GitHub / Git Sync — `gw-sync`, Signed GitHub Webhooks, Read-Through / Bidirectional / Push-Mirror Topologies):** Completed
 
 ## Highlights
 - **Git Protocol v2 Compatible:** Works with stock `git` clients via `packfile-uri` (+ inline fallback), scoped `ls-refs`, and streaming `receive-pack` with optional trunk-only base advertisement.

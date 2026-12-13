@@ -25,6 +25,7 @@ gw-git.workspace = true
 gw-meta.workspace = true
 gw-pack.workspace = true
 gw-store.workspace = true
+gw-sync.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 serde.workspace = true

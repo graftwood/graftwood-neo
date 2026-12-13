@@ -9,6 +9,7 @@ members = [
     "crates/gw-git",
     "crates/gw-cache",
     "crates/gw-derived",
+    "crates/gw-sync",
     "crates/gw-sim",
     "crates/gw-server",
 ]
@@ -27,6 +28,7 @@ gw-compactor = { path = "crates/gw-compactor" }
 gw-git = { path = "crates/gw-git" }
 gw-cache = { path = "crates/gw-cache" }
 gw-derived = { path = "crates/gw-derived" }
+gw-sync = { path = "crates/gw-sync" }
 
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }

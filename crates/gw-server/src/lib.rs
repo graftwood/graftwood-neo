@@ -1,6 +1,7 @@
 //! Graftwood Neo HTTP/Git Protocol v2 server library.
 
 pub mod mutations;
+pub mod sync;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -23,6 +24,7 @@ use gw_git::{
     GitConfig, handle_receive_pack, handle_upload_pack_v2_with_lookup, receive_pack_info_refs,
     upload_pack_info_refs_v2,
 };
+use gw_sync::SyncRegistry;
 use metrics::{counter, gauge, histogram};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde_json::json;
@@ -36,6 +38,7 @@ pub struct AppState {
     pub enable_compactor: bool,
     pub derived: Arc<DerivedRegistry>,
     pub derived_index: Arc<DerivedIndex>,
+    pub sync_registry: Arc<SyncRegistry>,
     pub metrics_handle: Option<PrometheusHandle>,
 }
 
@@ -64,6 +67,7 @@ impl AppState {
             enable_compactor,
             derived: Arc::new(derived),
             derived_index,
+            sync_registry: Arc::new(SyncRegistry::new()),
             metrics_handle,
         }
     }
@@ -92,6 +96,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(mutations::agent_create_commit),
         )
         .route("/api/v1/repos/{repo}/merge", post(mutations::agent_merge))
+        // Phase 6: Upstream GitHub / Git repository sync & webhooks
+        .route(
+            "/api/v1/repos/{repo}/upstream",
+            post(sync::register_upstream),
+        )
+        .route("/api/v1/repos/{repo}/sync/pull", post(sync::trigger_pull))
+        .route("/api/v1/repos/{repo}/sync/push", post(sync::trigger_push))
+        .route("/webhooks/github/{repo}", post(sync::github_webhook))
         // Git Smart HTTP Protocol v2 & receive-pack
         .route("/{repo}/info/refs", get(info_refs))
         .route("/{repo}/git-upload-pack", post(upload_pack))
