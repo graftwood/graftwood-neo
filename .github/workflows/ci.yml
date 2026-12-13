@@ -26,7 +26,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy (default and all features: postgres, s3)
+      - name: Run Clippy (default and all features)
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --workspace --all-features -- -D warnings
