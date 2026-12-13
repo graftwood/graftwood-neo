@@ -151,3 +151,29 @@ To quantitatively prove performance gains over traditional Git servers (tracking
 ### 4.3 Phase 4 Exit Gate & Benchmarks
 - [ ] Instrument server-side mutation metrics: `gw_server_merge_duration_ms`, `gw_server_merge_conflicts_total`, `gw_merge_queue_depth`, `gw_merge_throughput_per_min`.
 - [ ] Benchmark: 50 concurrent simulated agents land non-overlapping file edits to `refs/heads/main` via the server-side API—measure commits/sec and retry rate vs. traditional client-side `git pull --rebase && git push` loops, confirming 100% compatibility with standard `git pull`.
+
+---
+
+## Phase 5 — Agent Skills (`npx skills`) & GitHub Releases
+
+**Goal:** Make Graftwood Neo trivially installable for both humans (pre-built cross-platform GitHub Releases & containers) and AI coding agents (`npx skills`).
+
+### 5.1 Agent Skills (`npx skills` Support)
+- [ ] Create `skills/graftwood-neo/SKILL.md` following the Agent Skills specification so agents can install it via `npx skills add graftwood/graftwood-neo`.
+- [ ] Document workflows for AI agents:
+  - Zero-checkout file reads, directory listings, diffs, and merge-bases (`/api/v1/repos/{repo}/...`).
+  - High-speed partial clones (`git clone --filter=blob:none --sparse`) and `packfile-uri` configuration.
+  - Server-side commits & merge queue submission (Phase 4 APIs).
+- [ ] Add skill validation check to CI (verify frontmatter, links, and `npx skills` discovery).
+
+### 5.2 Automated GitHub Releases & Distribution
+- [ ] Add `.github/workflows/release.yml` triggered on semver tags (`v*.*.*`).
+- [ ] Cross-compile and archive `graftwood-server` and `graftwood-cache` binaries for:
+  - `aarch64-apple-darwin` & `x86_64-apple-darwin`
+  - `x86_64-unknown-linux-gnu` & `aarch64-unknown-linux-gnu`
+- [ ] Generate `SHA256SUMS.txt` checksums and publish tarballs + changelog to GitHub Releases.
+- [ ] Publish multi-arch Docker image (`ghcr.io/graftwood/graftwood-neo`) and add `cargo-binstall` metadata in `Cargo.toml`.
+
+### 5.3 Phase 5 Exit Gate
+- [ ] `npx skills add graftwood/graftwood-neo` discovers and installs the Graftwood Neo skill cleanly.
+- [ ] Tagging `v0.1.0` produces a complete GitHub Release with verified checksums and runnable macOS/Linux binaries.

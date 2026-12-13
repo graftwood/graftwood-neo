@@ -8,6 +8,7 @@ An open-source, agent-scale, Git-compatible version control backend in Rust—mo
 - **Phase 2 (Scale & Reliability — Express Cache + Singleflight + Circuit Breaker, Compaction Leases, Safe GC, Postgres/S3 Backends, TLA+ Spec, Chaos Sim, Grafana Dashboard):** Completed
 - **Phase 3 (Scion Agent Layer — Async Derived Data, Commit-Graph `merge-base`, Changed-Path Bloom Filters, Git Partial Clone `--filter=blob:none`, Node-Proxy Cache, Zero-Checkout Read APIs):** Completed
 - **Phase 4 (Server-Side Mutations & Agent Merge Queue):** Planned
+- **Phase 5 (Agent Skills `npx skills` & GitHub Releases):** Planned
 
 ## Highlights
 - **Git Protocol v2 Compatible:** Works with stock `git` clients via `packfile-uri` (+ inline fallback), scoped `ls-refs`, and streaming `receive-pack` with optional trunk-only base advertisement.
