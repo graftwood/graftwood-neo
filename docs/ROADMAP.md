@@ -173,3 +173,21 @@ To quantitatively prove performance gains over traditional Git servers (tracking
 ### 5.3 Phase 5 Exit Gate
 - [x] Validated `skills/graftwood-neo/SKILL.md` frontmatter and both `.github/workflows/ci.yml` & `.github/workflows/release.yml` YAML syntax.
 - [x] Ready to tag `v0.1.0` to publish the first cross-platform GitHub Release and GHCR container image.
+
+---
+
+## Phase 6 — Upstream GitHub / Git Repository Sync (`gw-sync`) (Completed)
+
+**Goal:** Enable teams to adopt Graftwood Neo alongside existing GitHub / GitLab repositories as a read-through CI/agent accelerator, bidirectional agent workspace + PR bridge, or primary backend mirroring out to GitHub.
+
+### 6.1 Upstream Configuration & Webhook Security (`gw-sync`)
+- [x] Implement `SyncMode` (`mirror_in`, `bidirectional`, `mirror_out`), `UpstreamConfig`, and `SyncRegistry` with OID-based webhook loop prevention.
+- [x] Implement constant-time RFC 2104 HMAC-SHA256 verification (`verify_github_signature`) for GitHub's `X-Hub-Signature-256` webhook header.
+
+### 6.2 Inbound & Outbound Sync Transport (`gw-sync` + `gw-server`)
+- [x] Implement `sync_inbound_ref` (fetches upstream ref, packs self-contained Git v2 `L0` packfile, stores in `BlobStore`, indexes in `DerivedIndex`, commits via per-ref CAS).
+- [x] Implement `sync_outbound_ref` (unpacks planned covers + causal deps and pushes finalized agent branches to upstream with `outbound_prefixes` policy enforcement and optional Bearer/PAT auth).
+- [x] Mount server routes: `POST /api/v1/repos/{repo}/upstream`, `/sync/pull`, `/sync/push`, and `POST /webhooks/github/{repo}` with Prometheus metrics (`gw_sync_inbound_total`, `gw_sync_outbound_total`, `gw_sync_duration_ms`, `gw_sync_webhook_rejected_total`).
+
+### 6.3 Phase 6 Exit Gate
+- [x] E2E verification (`e2e_phase6_upstream_github_sync_and_webhook`): signed GitHub webhook pulls `main` into Graftwood Neo (rejecting invalid HMAC with `401`), skips duplicate deliveries via loop prevention, serves synced files via Zero-Checkout API, and pushes an agent branch outbound to the upstream bare repo passing `git fsck --full`.

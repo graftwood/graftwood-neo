@@ -761,6 +761,7 @@ dependencies = [
  "gw-meta",
  "gw-pack",
  "gw-store",
+ "gw-sync",
  "metrics",
  "metrics-exporter-prometheus",
  "serde",
@@ -786,6 +787,19 @@ dependencies = [
  "gw-core",
  "object_store",
  "tokio",
+]
+
+[[package]]
+name = "gw-sync"
+version = "0.1.0"
+dependencies = [
+ "gw-core",
+ "gw-derived",
+ "gw-pack",
+ "hex",
+ "metrics",
+ "serde",
+ "sha2 0.10.9",
 ]
 
 [[package]]

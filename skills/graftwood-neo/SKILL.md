@@ -17,6 +17,7 @@ When inspecting or editing a repository hosted on `graftwood-server` (default `h
 4. **Find merge-base:** `GET /api/v1/repos/{repo}/merge-base/{a}/{b}`
 5. **Submit edits without cloning:** `POST /api/v1/repos/{repo}/commits`
 6. **Merge a branch server-side:** `POST /api/v1/repos/{repo}/merge`
+7. **Sync with an upstream GitHub repo:** `POST /api/v1/repos/{repo}/upstream`, `/sync/pull`, `/sync/push`, and `POST /webhooks/github/{repo}`
 
 See [references/api.md](references/api.md) for full request/response schemas and `curl` examples.
 
