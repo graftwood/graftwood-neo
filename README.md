@@ -8,7 +8,7 @@ An open-source, agent-scale, Git-compatible version control backend in Rust—mo
 - **Phase 2 (Scale & Reliability — Express Cache + Singleflight + Circuit Breaker, Compaction Leases, Safe GC, Postgres/S3 Backends, TLA+ Spec, Chaos Sim, Grafana Dashboard):** Completed
 - **Phase 3 (Scion Agent Layer — Async Derived Data, Commit-Graph `merge-base`, Changed-Path Bloom Filters, Git Partial Clone `--filter=blob:none`, Node-Proxy Cache, Zero-Checkout Read APIs):** Completed
 - **Phase 4 (Server-Side Mutations & Agent Merge Queue — 3-Way Tree Merge, `L0` Packfile Synthesis, `POST /commits` & `POST /merge`):** Completed
-- **Phase 5 (Agent Skills `npx skills` & GitHub Releases):** Planned
+- **Phase 5 (Agent Skills `npx skills` & GitHub Releases — `skills/graftwood-neo`, Cross-Platform Releases, GHCR Docker, `cargo-binstall`):** Completed
 
 ## Highlights
 - **Git Protocol v2 Compatible:** Works with stock `git` clients via `packfile-uri` (+ inline fallback), scoped `ls-refs`, and streaming `receive-pack` with optional trunk-only base advertisement.
@@ -33,6 +33,22 @@ Run `cargo run --release -p gw-server --example bench_phase1`:
 - [docs/dashboards/graftwood-overview.json](docs/dashboards/graftwood-overview.json) — Grafana dashboard for Prometheus `/metrics`.
 
 ## Quick Start
+
+### Install the Agent Skill (`npx skills`)
+Give AI coding agents (Claude Code, Codex, Antigravity, Cursor, etc.) built-in knowledge of Graftwood Neo's Zero-Checkout APIs, partial clones, and server-side merge queue:
+
+```bash
+npx skills add graftwood/graftwood-neo
+```
+
+### Install Pre-Built Binaries (GitHub Releases / Docker)
+Download pre-built macOS/Linux archives and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/graftwood/graftwood-neo/releases), install via `cargo-binstall`, or run via Docker:
+
+```bash
+docker run -p 8080:8080 -v graftwood-data:/var/lib/graftwood ghcr.io/graftwood/graftwood-neo:latest
+```
+
+### Build & Run from Source
 
 ```bash
 # Run all unit, conformance, simulation, and real git CLI E2E tests
