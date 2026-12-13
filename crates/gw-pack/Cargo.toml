@@ -5,4 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+flate2.workspace = true
 gw-core.workspace = true
+hex.workspace = true
+sha1.workspace = true
+sha2.workspace = true

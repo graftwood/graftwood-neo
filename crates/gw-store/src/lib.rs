@@ -27,8 +27,7 @@ impl BlobStore for InMemoryBlobStore {
             .blobs
             .write()
             .map_err(|e| GwError::Storage(format!("lock poisoned: {e}")))?;
-        map.entry(pack_id.clone())
-            .or_insert_with(|| bytes.to_vec());
+        map.entry(pack_id.clone()).or_insert_with(|| bytes.to_vec());
         Ok(())
     }
 
@@ -100,5 +99,47 @@ impl BlobStore for LocalFsBlobStore {
 
     fn exists(&self, pack_id: &PackId) -> Result<bool> {
         Ok(self.pack_path(pack_id).exists())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn pack_id(n: u64) -> PackId {
+        PackId::from_hex(format!("{n:064x}")).unwrap()
+    }
+
+    fn run_blob_conformance(store: &dyn BlobStore) {
+        let id = pack_id(42);
+        assert!(!store.exists(&id).unwrap());
+        assert!(matches!(store.get_pack(&id), Err(GwError::PackNotFound(_))));
+
+        let payload = b"PACK-test-bytes";
+        store.put_pack(&id, payload).unwrap();
+        assert!(store.exists(&id).unwrap());
+        assert_eq!(store.get_pack(&id).unwrap(), payload);
+
+        // Idempotent second write does not fail or corrupt stored bytes.
+        store.put_pack(&id, payload).unwrap();
+        assert_eq!(store.get_pack(&id).unwrap(), payload);
+    }
+
+    #[test]
+    fn in_memory_blob_store_conformance() {
+        run_blob_conformance(&InMemoryBlobStore::new());
+    }
+
+    #[test]
+    fn local_fs_blob_store_conformance() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("gw-store-test-{nanos}"));
+        let store = LocalFsBlobStore::new(&dir).unwrap();
+        run_blob_conformance(&store);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

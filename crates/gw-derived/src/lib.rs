@@ -27,3 +27,43 @@ impl DerivedRegistry {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gw_core::{Oid, PackId, RefName, RepoId};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingWorker(Arc<AtomicUsize>);
+
+    impl DerivedWorker for CountingWorker {
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+        fn on_ref_version(&self, _version: &RefVersion) -> Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn registry_notifies_all_registered_workers() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut reg = DerivedRegistry::new();
+        reg.register(Box::new(CountingWorker(Arc::clone(&count))));
+        reg.register(Box::new(CountingWorker(Arc::clone(&count))));
+
+        let rv = RefVersion {
+            repo_id: RepoId::new("r"),
+            ref_name: RefName::new("refs/heads/main").unwrap(),
+            seq: 1,
+            tip_oid: Oid::from_hex(format!("{:040x}", 1)).unwrap(),
+            prev_oid: None,
+            pack_id: PackId::from_hex(format!("{:064x}", 1)).unwrap(),
+            causal_deps: vec![],
+        };
+        reg.notify(&rv).unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+}

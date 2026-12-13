@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 gw-core.workspace = true
+gw-pack.workspace = true
+hex.workspace = true
