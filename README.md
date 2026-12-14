@@ -3,7 +3,7 @@
 [![CI](https://github.com/graftwood/graftwood-neo/actions/workflows/ci.yml/badge.svg)](https://github.com/graftwood/graftwood-neo/actions/workflows/ci.yml)
 [![Release](https://github.com/graftwood/graftwood-neo/actions/workflows/release.yml/badge.svg)](https://github.com/graftwood/graftwood-neo/actions/workflows/release.yml)
 [![GitHub Release](https://img.shields.io/github/v/release/graftwood/graftwood-neo)](https://github.com/graftwood/graftwood-neo/releases)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/graftwood/graftwood-neo/blob/master/Cargo.toml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org/)
 
 An open-source, agent-scale, Git-compatible version control backend in Rust—modeled on **OpenAI Pando** with operational lessons from **Anthropic Scion**.
